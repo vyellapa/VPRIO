@@ -1,0 +1,27 @@
+# vprio's configuration inside the container image. Every data path is under /data, which
+# `vprio-data` builds; override any of it with `vprio run --config /path/to/your.toml`.
+
+[general]
+assembly = "GRCh38"
+bcftools = "bcftools"
+reference_fasta = "/data/reference/Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz"
+
+[exomiser]
+enabled = true
+java = "java"
+jar = "/opt/exomiser/exomiser-cli-15.1.0.jar"
+data_directory = "/data/exomiser"
+data_version = "2512"
+phenotype_data_version = "2512"
+preset = "exome"
+subcommand = "analyse"
+java_opts = ["-Xmx12g"]
+
+[fastvep]
+enabled = true
+binary = "fastvep"
+gff3 = "/data/fastvep/Homo_sapiens.GRCh38.115.gff3.gz"
+transcript_cache = "/data/fastvep/Homo_sapiens.GRCh38.115.fastvep.cache"
+sa_dir = "/data/fastvep/sa"
+# A missing source does not fail fastVEP; it turns calls into VUS. This probe stops the run instead.
+check_stack_script = "/opt/fastvep/scripts/check_acmg_stack.py"

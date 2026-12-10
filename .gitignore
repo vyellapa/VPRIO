@@ -1,0 +1,28 @@
+# An allowlist, like .dockerignore: only the code and its documentation can be committed, so case VCFs,
+# results, reference data and certificates kept in this folder never reach GitHub.
+/*
+!/.gitignore
+!/.dockerignore
+!/Dockerfile
+!/README.md
+!/LICENSE
+!/pyproject.toml
+!/config.example.toml
+!/vprio/
+!/tests/
+!/docker/
+!/docs/
+
+# Nothing generated or patient-shaped inside the allowed folders either.
+__pycache__/
+*.pyc
+*.egg-info/
+*.vcf
+*.vcf.gz
+*.bcf
+*.bam
+*.cram
+*.ped
+*.pem
+# ...except the two public ClinVar records from fastVEP's benchmark that the tests read.
+!/tests/data/fastvep_benchmark_excerpt.vcf

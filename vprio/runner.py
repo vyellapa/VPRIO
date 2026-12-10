@@ -1,0 +1,299 @@
+"""The pipeline: inputs -> normalise -> Exomiser -> fastVEP -> prioritise -> reports."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+from . import __version__, exomiser, fastvep, report
+from .case import Case, load_gene_list, load_hpo, load_ped, resolve_case
+from .config import Config
+from .exomiser import ExomiserRow
+from .fastvep import AnnotatedVariant, GeneAnnot, GeneInfo
+from .prioritise import Settings, is_qualifying, prioritise
+from .util import PipelineError, log, open_text, resolve_tool, run_cmd, run_pipeline, setup_logging, sha256_file, tool_version
+from .vcf import Genotype, Key, iter_records, minimal_key, parse_header
+
+
+def run(args, cfg: Config) -> int:
+    out = Path(args.out)
+    work, logs = out / "work", out / "logs"
+    for d in (out, work, logs):
+        d.mkdir(parents=True, exist_ok=True)
+    setup_logging(args.verbose, logs / "vprio.log")
+    stages: dict[str, str] = {}
+    manifest: dict = {
+        "vprio_version": __version__,
+        "started": _now(),
+        "command": sys.argv,
+        "stages": stages,
+        "status": "failed",
+    }
+    try:
+        _apply_overrides(args, cfg.prioritisation)
+        manifest["config"] = cfg.as_dict()
+        _run(args, cfg, out, work, logs, stages, manifest)
+        manifest["status"] = "ok"
+        return 0
+    finally:
+        manifest["finished"] = _now()
+        (out / "run_manifest.json").write_text(json.dumps(manifest, indent=2, default=str) + "\n")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _apply_overrides(args, s: Settings) -> None:
+    if args.top_n is not None:
+        s.top_n = args.top_n
+    if args.pheno_score_min is not None:
+        s.pheno_score_min = args.pheno_score_min
+    if args.gene_list_mode is not None:
+        s.gene_list_mode = args.gene_list_mode
+
+
+def _run(args, cfg: Config, out: Path, work: Path, logs: Path, stages: dict[str, str], manifest: dict) -> None:
+    # 1. inputs
+    vcf = Path(args.vcf)
+    if not vcf.is_file():
+        raise PipelineError(f"VCF not found: {vcf}")
+    with open_text(vcf) as fh:
+        try:
+            header = parse_header(fh)
+        except ValueError as exc:
+            raise PipelineError(f"{vcf}: {exc}") from exc
+    ped = load_ped(Path(args.ped)) if args.ped else None
+    case = resolve_case(header.samples, ped, args.proband, args.mother, args.father, args.sex)
+    log.info("proband %s (%s); mother %s; father %s", case.proband, case.sex, case.mother or "-", case.father or "-")
+    ph = load_hpo(args.hpo or [], [Path(p) for p in args.hpo_file or []], Path(args.phenopacket) if args.phenopacket else None)
+    log.info("%d HPO terms", len(ph.hpo_ids))
+    gene_lists = [load_gene_list(spec, cfg.prioritisation.panel_min_confidence) for spec in args.gene_list or []]
+    manifest["inputs"] = {
+        "vcf": {"path": str(vcf.resolve()), "sha256": sha256_file(vcf)},
+        "ped": str(Path(args.ped).resolve()) if args.ped else None,
+        "case": {"proband": case.proband, "sex": case.sex, "mother": case.mother, "father": case.father},
+        "hpo_terms": ph.hpo_ids,
+        "excluded_hpo_terms": ph.excluded,
+        "gene_lists": {gl.name: len(gl.genes) + len(gl.gene_ids) for gl in gene_lists},
+    }
+
+    run_exomiser = args.exomiser_tsv is None and cfg.exomiser.enabled and not args.skip_exomiser and bool(ph.hpo_ids)
+    run_fastvep = args.fastvep_vcf is None and cfg.fastvep.enabled and not args.skip_fastvep
+    if cfg.exomiser.enabled and not ph.hpo_ids and args.exomiser_tsv is None:
+        log.warning("no HPO terms: Exomiser is skipped and nothing is ranked by phenotype")
+    tools: dict[str, str] = {}
+    manifest["tools"] = tools
+
+    # 2. normalise (only the tools read the VCF; precomputed outputs do not need it)
+    analysis_vcf = vcf
+    if (run_exomiser or run_fastvep) and not args.no_normalise:
+        t0 = time.time()
+        analysis_vcf = normalise(cfg, vcf, case, Path(args.regions) if args.regions else None, work, logs, tools)
+        stages["normalise"] = f"done ({time.time() - t0:.0f}s)"
+    else:
+        stages["normalise"] = "skipped"
+
+    # 3. Exomiser: phenotype-driven ranking
+    rows: list[ExomiserRow] | None = None
+    if args.exomiser_tsv:
+        rows = exomiser.read_variants_tsv(Path(args.exomiser_tsv))
+        stages["exomiser"] = "precomputed"
+    elif run_exomiser:
+        t0 = time.time()
+        tools["java"] = tool_version([cfg.exomiser.java, "-version"])
+        tools["exomiser_jar"] = Path(cfg.exomiser.jar).name
+        tsv = exomiser.run(cfg.exomiser, case, ph, analysis_vcf, cfg.assembly, work, logs)
+        rows = exomiser.read_variants_tsv(tsv)
+        stages["exomiser"] = f"ran ({time.time() - t0:.0f}s)"
+    else:
+        stages["exomiser"] = "skipped"
+
+    # 4. fastVEP: ACMG classification of record, streamed
+    warnings: list[str] = []
+    manifest["warnings"] = warnings
+    stats: Counter = Counter()
+    gene_info: dict[str, GeneInfo] = {}
+    keep = make_keep(case, cfg.prioritisation, {r.key for r in rows or []})
+    variants: list[AnnotatedVariant] | None = None
+    read = lambda lines: list(  # noqa: E731
+        fastvep.read_annotated_vcf(lines, samples=case.trio, proband=case.proband, keep=keep, gene_info=gene_info, stats=stats)
+    )
+    if args.fastvep_vcf:
+        with open_text(args.fastvep_vcf) as fh:
+            variants = read(fh)
+        stages["fastvep"] = "precomputed"
+    elif run_fastvep:
+        t0 = time.time()
+        binary = resolve_tool(cfg.fastvep.binary)
+        if binary is None:
+            raise PipelineError(f"fastVEP not found: {cfg.fastvep.binary}")
+        tools["fastvep"] = tool_version([binary, "--version"])
+        if cfg.fastvep.check_stack_script:
+            check_stack(cfg, binary, logs)
+        cmd = fastvep.build_command(
+            cfg.fastvep, vcf=analysis_vcf, fasta=cfg.reference_fasta, proband=case.proband, mother=case.mother, father=case.father
+        )
+        cmd[0] = binary
+        tee = work / "fastvep.annotated.vcf.gz" if cfg.fastvep.keep_annotated_vcf else None
+        variants = read(fastvep.stream(cmd, logs, tee))
+        stages["fastvep"] = f"ran ({time.time() - t0:.0f}s)"
+        for w in fastvep.log_warnings(logs / "fastvep.log"):
+            log.warning("%s", w)
+            warnings.append(w)
+    else:
+        stages["fastvep"] = "skipped"
+
+    if variants is not None and variants and not any(v.genotypes for v in variants):
+        log.info("the annotated VCF has no genotypes: reading them from %s", analysis_vcf)
+        gts = load_genotypes(analysis_vcf, {v.key for v in variants}, case.trio)
+        for v in variants:
+            v.genotypes = gts.get(v.key, {})
+    if variants is None:
+        if rows is None:
+            raise PipelineError(
+                "nothing to prioritise: enable [fastvep] and/or [exomiser] (with HPO terms) in the config, "
+                "or pass --fastvep-vcf / --exomiser-tsv"
+            )
+        log.warning("fastVEP did not run: there is no ACMG classification, and candidates come from Exomiser only")
+        variants = variants_from_exomiser(rows, load_genotypes(analysis_vcf, {r.key for r in rows}, case.trio))
+
+    # 5. prioritise
+    result = prioritise(
+        variants,
+        gene_info,
+        rows,
+        case,
+        gene_lists,
+        phenotype_given=bool(ph.hpo_ids) and rows is not None,
+        settings=cfg.prioritisation,
+        assembly=cfg.assembly,
+    )
+    result.stats.update({f"fastvep_{k}": v for k, v in stats.items()})
+
+    # 6. reports
+    meta = {
+        "vprio_version": __version__,
+        "finished": _now(),
+        "assembly": cfg.assembly,
+        "hpo_terms": ph.hpo_ids,
+        "gene_lists": [gl.name for gl in gene_lists],
+        "stages": stages,
+        "warnings": warnings,
+    }
+    outputs = {
+        "annotated": out / "annotated_variants.tsv",
+        "tsv": out / "prioritised_variants.tsv",
+        "json": out / "prioritised_variants.json",
+        "html": out / "report.html",
+        "second_hits": out / "second_hit_flags.tsv",
+    }
+    report.write_annotated_tsv(result, case, outputs["annotated"])
+    report.write_tsv(result, case, outputs["tsv"])
+    report.write_json(result, case, outputs["json"], meta)
+    report.write_html(result, case, outputs["html"], meta)
+    report.write_second_hits(result, case, outputs["second_hits"])
+    manifest["outputs"] = {k: str(v) for k, v in outputs.items()}
+    manifest["stats"] = result.stats
+    s = result.stats
+    log.info(
+        "tier 1: %d, tier 2: %d, tier 3: %d; possible missed second hits: %d",
+        s.get("tier_1", 0), s.get("tier_2", 0), s.get("tier_3", 0), s.get("second_hit_flags", 0),
+    )
+    log.info("wrote %s", outputs["html"])
+
+
+# INFO fields kept when the input's annotations are stripped: what a structural variant needs.
+SV_INFO_KEPT = ("END", "SVTYPE", "SVLEN", "CIPOS", "CIEND", "IMPRECISE")
+
+
+def normalise(cfg: Config, vcf: Path, case: Case, regions: Path | None, work: Path, logs: Path, tools: dict[str, str]) -> Path:
+    """The family's samples, earlier annotations removed, multi-allelic records split, indels left-aligned.
+
+    Earlier annotations go because an input already run through VEP or another tool carries its own
+    CSQ, and fastVEP's output must hold only fastVEP's.
+    """
+    bcftools = resolve_tool(cfg.bcftools)
+    if bcftools is None:
+        raise PipelineError(f"bcftools not found ({cfg.bcftools}): install it, or pass --no-normalise")
+    tools["bcftools"] = tool_version([bcftools, "--version"])
+    out = work / "normalised.vcf.gz"
+    view = [bcftools, "view", "--samples", ",".join(case.family_samples), "--min-ac", "1", "--output-type", "u"]
+    if regions is not None:
+        view += ["--targets-file", str(regions)]
+    view.append(str(vcf))
+    strip = [bcftools, "annotate", "--remove", "^" + ",".join(f"INFO/{k}" for k in SV_INFO_KEPT), "--output-type", "u", "-"]
+    norm = [bcftools, "norm", "--multiallelics", "-any", "--output-type", "z", "--output", str(out)]
+    if cfg.reference_fasta:
+        norm += ["--fasta-ref", cfg.reference_fasta, "--check-ref", "w"]
+    else:
+        log.warning("no reference_fasta in the config: multi-allelic records are split but indels are not left-aligned")
+    norm.append("-")
+    run_pipeline([view, strip, norm], logs / "normalise.log")
+    run_cmd([bcftools, "index", "--tbi", str(out)], logs / "normalise_index.log")
+    return out
+
+
+def check_stack(cfg: Config, binary: str, logs: Path) -> None:
+    """fastVEP's own probe: a missing annotation source turns calls into VUS without an error."""
+    cmd = [sys.executable, cfg.fastvep.check_stack_script, "--gff3", cfg.fastvep.gff3, "--sa-dir", cfg.fastvep.sa_dir, "--fastvep", binary]
+    if cfg.reference_fasta:
+        cmd += ["--fasta", cfg.reference_fasta]
+    if cfg.fastvep.acmg_config:
+        cmd += ["--acmg-config", cfg.fastvep.acmg_config]
+    run_cmd(cmd, logs / "fastvep_check_stack.log")
+
+
+def make_keep(case: Case, s: Settings, exomiser_keys: set[Key]) -> Callable[[AnnotatedVariant], bool]:
+    """Which streamed variants to hold in memory: carried by the proband, passing, rare, and qualifying."""
+
+    def keep(v: AnnotatedVariant) -> bool:
+        if s.require_pass and v.filter not in ("PASS", ".", ""):
+            return False
+        if v.genotypes:
+            g = v.genotypes.get(case.proband)
+            if g is None or g.alt_copies() == 0:
+                return False
+        if v.key in exomiser_keys:
+            return True
+        if v.gnomad_af is not None and v.gnomad_af > s.max_af_recessive:
+            return False
+        return any(is_qualifying(g) for g in v.genes)
+
+    return keep
+
+
+def load_genotypes(vcf: Path, keys: set[Key], samples: list[str]) -> dict[Key, dict[str, Genotype]]:
+    out: dict[Key, dict[str, Genotype]] = {}
+    if not keys:
+        return out
+    with open_text(vcf) as fh:
+        header = parse_header(fh)
+        idx = {s: header.samples.index(s) for s in samples if s in header.samples}
+        for rec in iter_records(fh):
+            for ai, alt in enumerate(rec.alts, 1):
+                k = minimal_key(rec.chrom, rec.pos, rec.ref, alt)
+                if k in keys:
+                    out[k] = {s: rec.genotype(i).for_alt(ai) for s, i in idx.items()}
+    return out
+
+
+def variants_from_exomiser(rows: list[ExomiserRow], genotypes: dict[Key, dict[str, Genotype]]) -> list[AnnotatedVariant]:
+    """Candidates when fastVEP did not run: Exomiser's variants, without an ACMG classification."""
+    by_key: dict[Key, AnnotatedVariant] = {}
+    for r in sorted(rows, key=lambda r: r.rank):
+        av = by_key.get(r.key)
+        if av is None:
+            av = AnnotatedVariant(
+                key=r.key, chrom=r.key[0], pos=r.key[1], ref=r.key[2], alt=r.key[3], filter="PASS", genes=[],
+                genotypes=genotypes.get(r.key, {}),
+            )
+            by_key[r.key] = av
+        if not any(g.symbol == r.gene for g in av.genes):
+            av.genes.append(GeneAnnot(symbol=r.gene, consequence=r.functional_class.lower(), hgvsc=r.hgvs, source="exomiser"))
+    return list(by_key.values())

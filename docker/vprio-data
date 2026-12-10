@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+# vprio-data: download and build the reference data vprio's tools read, into one directory.
+#
+#   vprio-data [--data-dir DIR] COMPONENT...
+#
+#   reference        Ensembl GRCh38 FASTA (bgzipped, indexed), GFF3 gene models,
+#                    and fastVEP's transcript cache                              ~1.2 GB
+#   exomiser         Exomiser data release, genome + phenotype                   ~37 GB download (2512),
+#                                                                                about twice that while unzipping
+#   clinvar          ClinVar, allele level                                       ~0.2 GB download
+#   clinvar_protein  ClinVar protein and splice index (variant_summary)          ~0.4 GB download
+#   gnomad_genes     gnomAD v4.1 gene constraint                                 ~0.1 GB download
+#   clingen          ClinGen gene-disease validity (fastVEP's `omim` key)        ~1 MB
+#   repeatmasker     UCSC RepeatMasker intervals (BP3)                           ~0.2 GB download
+#   revel            REVEL v1.3 (PP3/BP4 for missense)                           0.7 GB download, 6.5 GB while building
+#   gnomad           gnomAD v4.1 frequencies, SpliceAI and PhyloP, for exons
+#                    +/- PAD bp of the GFF3 (or REGIONS)                         network-bound: hours
+#   check            fastVEP's own probe that every source answers
+#   fastvep          = clinvar clinvar_protein gnomad_genes clingen repeatmasker revel gnomad
+#   all              = reference exomiser fastvep check
+#
+# Each component skips what is already built, so a stopped run is resumed by running it again.
+# The steps follow fastVEP's docs/ACMG_SETUP.md and Exomiser's installation guide. Every source and
+# what it was built from is appended to DATA/MANIFEST.tsv.
+#
+# Environment (defaults are the pinned releases):
+#   ENSEMBL_RELEASE=115  EXOMISER_DATA_VERSION=2512  GNOMAD_RELEASE=exomes (or joint, genomes)
+#   PAD=50  JOBS=4  CHROMS="1 ... 22 X Y"  REGIONS=<a BED to use instead of the padded exons>
+#   CLINVAR_VCF_URL=<a dated weekly ClinVar VCF, to pin ClinVar>  KEEP_SOURCES=1 to keep downloads
+#   CLINVAR_VCF=<a local NCBI ClinVar VCF you already keep, used instead of downloading>
+set -euo pipefail
+
+DATA=${VPRIO_DATA:-/data}
+COMPONENTS=()
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --data-dir) DATA=$2; shift 2 ;;
+    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) echo "vprio-data: unknown option $1" >&2; exit 2 ;;
+    *) COMPONENTS+=("$1"); shift ;;
+  esac
+done
+[[ ${#COMPONENTS[@]} -gt 0 ]] || { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+ENSEMBL_RELEASE=${ENSEMBL_RELEASE:-115}
+EXOMISER_DATA_VERSION=${EXOMISER_DATA_VERSION:-2512}
+GNOMAD_RELEASE=${GNOMAD_RELEASE:-exomes}
+PAD=${PAD:-50}
+JOBS=${JOBS:-4}
+CHROMS=${CHROMS:-"1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 X Y"}
+FASTVEP_HOME=${FASTVEP_HOME:-/opt/fastvep}
+FASTVEP=$(command -v "${FASTVEP:-fastvep}") || { echo "vprio-data: fastvep not found" >&2; exit 2; }
+SA_SCRIPTS=$FASTVEP_HOME/analysis/acmg_benchmark/scripts/sa_sources
+
+ENSEMBL=https://ftp.ensembl.org/pub/release-${ENSEMBL_RELEASE}
+CLINVAR_VCF_URL=${CLINVAR_VCF_URL:-https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/clinvar.vcf.gz}
+VARIANT_SUMMARY_URL=${VARIANT_SUMMARY_URL:-https://ftp.ncbi.nlm.nih.gov/pub/clinvar/tab_delimited/variant_summary.txt.gz}
+FASTA=$DATA/reference/Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz
+GFF3=$DATA/fastvep/Homo_sapiens.GRCh38.${ENSEMBL_RELEASE}.gff3.gz
+CACHE=$DATA/fastvep/Homo_sapiens.GRCh38.${ENSEMBL_RELEASE}.fastvep.cache
+SA=$DATA/fastvep/sa
+SRC=$DATA/fastvep/sources
+MANIFEST=$DATA/MANIFEST.tsv
+mkdir -p "$SA" "$SRC"
+[[ -s $MANIFEST ]] || printf 'built_utc\tcomponent\titem\tsource\tdetail\n' > "$MANIFEST"
+
+log() { printf '%s vprio-data: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
+die() { log "ERROR: $*"; exit 1; }
+record() { printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "$3" "${4:-}" >> "$MANIFEST"; }
+built() { compgen -G "$1.osa*" > /dev/null || compgen -G "$1.oga" > /dev/null || compgen -G "$1.osi" > /dev/null; }
+tidy() { [[ ${KEEP_SOURCES:-0} == 1 ]] || rm -f "$@"; }
+
+# Resumable download to a final path, written atomically.
+fetch() {
+  local url=$1 out=$2
+  [[ -s $out ]] && return 0
+  mkdir -p "$(dirname "$out")"
+  log "downloading $url"
+  curl -fL --retry 5 --retry-delay 15 --retry-all-errors -C - -o "$out.part" "$url"
+  mv "$out.part" "$out"
+}
+
+# The first lines of a gzip file. pipefail is off here because head closing the pipe early is expected.
+gz_head() { ( set +o pipefail; gzip -dc "$1" 2>/dev/null | head -c "${2:-2000000}" ); }
+
+reference() {
+  if [[ ! -s $FASTA.fai ]]; then
+    mkdir -p "$(dirname "$FASTA")"
+    log "GRCh38 primary assembly (Ensembl $ENSEMBL_RELEASE), recompressed with bgzip so it can be indexed"
+    curl -fL --retry 5 --retry-delay 15 "$ENSEMBL/fasta/homo_sapiens/dna/Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz" \
+      | gzip -dc | bgzip -@ "$JOBS" > "$FASTA.part"
+    mv "$FASTA.part" "$FASTA"
+    samtools faidx "$FASTA"
+    record reference fasta "$ENSEMBL/fasta/homo_sapiens/dna/Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz" "$(wc -l < "$FASTA.fai") contigs"
+  fi
+  if [[ ! -s $GFF3 ]]; then
+    fetch "$ENSEMBL/gff3/homo_sapiens/Homo_sapiens.GRCh38.${ENSEMBL_RELEASE}.gff3.gz" "$GFF3"
+    gzip -t "$GFF3" || { rm -f "$GFF3"; die "the GFF3 download is corrupt; run again"; }
+    record reference gff3 "$ENSEMBL/gff3/homo_sapiens/Homo_sapiens.GRCh38.${ENSEMBL_RELEASE}.gff3.gz"
+  fi
+  if [[ ! -s $CACHE ]]; then
+    # Built once here, and named in vprio's config (transcript_cache), so case runs can mount /data read-only.
+    log "building fastVEP's transcript cache"
+    "$FASTVEP" cache --gff3 "$GFF3" --fasta "$FASTA" --output "$CACHE.part" --no-progress
+    mv "$CACHE.part" "$CACHE"
+    record reference fastvep_cache "fastvep cache --gff3 --fasta" "$("$FASTVEP" --version)"
+  fi
+}
+
+exomiser() {
+  local v=$EXOMISER_DATA_VERSION dir=$DATA/exomiser part zip tmp
+  mkdir -p "$dir"
+  for part in hg38 phenotype; do
+    if [[ -d $dir/${v}_$part ]]; then log "exomiser ${v}_$part is present"; continue; fi
+    zip=$dir/${v}_$part.zip
+    fetch "https://data.monarchinitiative.org/exomiser/data/${v}_$part.zip" "$zip"
+    log "testing ${v}_$part.zip (the server publishes no checksum)"
+    unzip -tq "$zip" > /dev/null || die "$zip is corrupt: delete it and run again"
+    tmp=$dir/.unzip-${v}_$part
+    rm -rf "$tmp" && mkdir -p "$tmp"
+    log "unzipping ${v}_$part.zip"
+    unzip -q "$zip" -d "$tmp"
+    if [[ -d $tmp/${v}_$part ]]; then mv "$tmp/${v}_$part" "$dir/" && rm -rf "$tmp"; else mv "$tmp" "$dir/${v}_$part"; fi
+    rm -f "$zip"
+    record exomiser "${v}_$part" "https://data.monarchinitiative.org/exomiser/data/${v}_$part.zip"
+  done
+}
+
+clinvar() {
+  built "$SA/clinvar" && { log "clinvar is built"; return; }
+  local vcf=$SRC/clinvar.vcf.gz expected actual date header source
+  if [[ -n ${CLINVAR_VCF:-} ]]; then
+    # A file already kept (a dated weekly release, say): read in place, never copied or deleted.
+    [[ -s $CLINVAR_VCF ]] || die "CLINVAR_VCF=$CLINVAR_VCF is not a readable file (mount it into the container)"
+    vcf=$CLINVAR_VCF; source=$CLINVAR_VCF
+    actual=$(md5sum "$vcf" | awk '{print $1}')
+    if [[ -s $vcf.md5 ]]; then
+      expected=$(awk '{print $1}' "$vcf.md5")
+      [[ $expected == "$actual" ]] || die "$vcf does not match its .md5"
+    fi
+  else
+    source=$CLINVAR_VCF_URL
+    fetch "$CLINVAR_VCF_URL" "$vcf"
+    fetch "$CLINVAR_VCF_URL.md5" "$vcf.md5"
+    expected=$(awk '{print $1}' "$vcf.md5"); actual=$(md5sum "$vcf" | awk '{print $1}')
+    [[ $expected == "$actual" ]] || { rm -f "$vcf" "$vcf.md5"; die "clinvar.vcf.gz does not match its .md5; run again"; }
+  fi
+  gzip -t "$vcf"
+  # Read the header into a variable first: `... | grep -q` would close the pipe early, and under
+  # pipefail the writer's SIGPIPE reads as a failed check.
+  header=$(gz_head "$vcf" 200000)
+  # The PM2 backstop reads AF_EXAC: a stripped ClinVar VCF would quietly treat common variants as absent.
+  grep -q '^##INFO=<ID=AF_EXAC' <<< "$header" || die "this ClinVar VCF has no AF_EXAC; use NCBI's release"
+  date=$(grep -m1 '^##fileDate=' <<< "$header" | cut -d= -f2 || true)
+  "$FASTVEP" sa-build --source clinvar -i "$vcf" -o "$SA/clinvar" --assembly GRCh38
+  record clinvar clinvar "$source" "fileDate=$date md5=$actual"
+  [[ -n ${CLINVAR_VCF:-} ]] || tidy "$vcf" "$vcf.md5"
+}
+
+clinvar_protein() {
+  built "$SA/clinvar_protein" && { log "clinvar_protein is built"; return; }
+  local f=$SRC/variant_summary.txt.gz
+  fetch "$VARIANT_SUMMARY_URL" "$f"
+  gzip -t "$f" || { rm -f "$f"; die "variant_summary.txt.gz is corrupt; run again"; }
+  "$FASTVEP" sa-build --source clinvar_protein -i "$f" -o "$SA/clinvar_protein" --assembly GRCh38
+  record clinvar_protein clinvar_protein "$VARIANT_SUMMARY_URL" "md5=$(md5sum "$f" | awk '{print $1}')"
+  tidy "$f"
+}
+
+gnomad_genes() {
+  built "$SA/gnomad_genes" && { log "gnomad_genes is built"; return; }
+  local url=https://storage.googleapis.com/gcp-public-data--gnomad/release/4.1/constraint/gnomad.v4.1.constraint_metrics.tsv
+  local f=$SRC/gnomad.v4.1.constraint_metrics.tsv
+  fetch "$url" "$f"
+  grep -q 'lof.oe_ci.upper' <<< "$(head -1 "$f")" || die "$f does not look like gnomAD's constraint table"
+  "$FASTVEP" sa-build --source gnomad_genes -i "$f" -o "$SA/gnomad_genes" --assembly GRCh38
+  record gnomad_genes gnomad_genes "$url" "md5=$(md5sum "$f" | awk '{print $1}')"
+  tidy "$f"
+}
+
+clingen() {
+  built "$SA/omim" && { log "clingen (omim key) is built"; return; }
+  local csv=$SRC/clingen_gene_validity.csv tsv=$SRC/clingen_gdv.tsv n
+  curl -fL --retry 5 --retry-delay 15 -o "$csv" https://search.clinicalgenome.org/kb/gene-validity/download
+  python3 "$SA_SCRIPTS/clingen_gdv_to_oga.py" "$csv" "$tsv"
+  n=$(grep -vc '^#' "$tsv" || true)
+  # About 3,000 curated genes are expected: a short file means a truncated export, which nothing else would show.
+  (( n > 1000 )) || die "the ClinGen export converted to only $n rows; download it again"
+  "$FASTVEP" sa-build --source omim -i "$tsv" -o "$SA/omim" --assembly GRCh38
+  record clingen omim "https://search.clinicalgenome.org/kb/gene-validity/download" "$n rows md5=$(md5sum "$csv" | awk '{print $1}')"
+  tidy "$csv" "$tsv"
+}
+
+repeatmasker() {
+  built "$SA/repeatmasker" && { log "repeatmasker is built"; return; }
+  local url=https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/rmsk.txt.gz
+  local f=$SRC/rmsk.txt.gz bed=$SRC/repeatmasker.bed
+  fetch "$url" "$f"
+  gzip -t "$f" || { rm -f "$f"; die "rmsk.txt.gz is corrupt; run again"; }
+  python3 "$SA_SCRIPTS/repeatmasker_to_bed.py" "$f" > "$bed"
+  # --name repeatmasker is load-bearing: the classifier finds the track by that name.
+  "$FASTVEP" sa-build --source custom_bed --name repeatmasker -i "$bed" -o "$SA/repeatmasker" --assembly GRCh38
+  record repeatmasker repeatmasker "$url" "md5=$(md5sum "$f" | awk '{print $1}')"
+  tidy "$f" "$bed"
+}
+
+revel() {
+  built "$SA/revel" && { log "revel is built"; return; }
+  local url=https://rothsj06.dmz.hpc.mssm.edu/revel-v1.3_all_chromosomes.zip
+  local zip=$SRC/revel-v1.3_all_chromosomes.zip csv=$SRC/revel_with_transcript_ids
+  fetch "$url" "$zip"
+  unzip -tq "$zip" > /dev/null || { rm -f "$zip"; die "the REVEL zip is corrupt; run again"; }
+  unzip -p "$zip" revel_with_transcript_ids > "$csv"
+  "$FASTVEP" sa-build --source revel -i "$csv" -o "$SA/revel" --assembly GRCh38
+  record revel revel "$url" "md5=$(md5sum "$zip" | awk '{print $1}')"
+  rm -f "$csv"
+  tidy "$zip"
+}
+
+# Exons of the GFF3 +/- PAD bp, merged, chr-prefixed as gnomAD's VCFs and fastVEP's region scripts expect.
+targets_bed() {
+  if [[ -n ${REGIONS:-} ]]; then
+    awk 'BEGIN{OFS="\t"} !/^(#|track|browser)/ {c=$1; if (c !~ /^chr/) c="chr" c; print c, $2, $3}' "$REGIONS" \
+      | LC_ALL=C sort -k1,1 -k2,2n > "$SRC/targets.bed"
+  else
+    [[ -s $GFF3 ]] || die "the gnomad component needs the GFF3: run 'vprio-data reference' first"
+    gzip -dc "$GFF3" \
+      | awk -F'\t' -v pad="$PAD" 'BEGIN{OFS="\t"} $3=="exon" && $1 ~ /^([0-9]+|X|Y)$/ {s=$4-1-pad; if (s<0) s=0; print "chr" $1, s, $5+pad}' \
+      | LC_ALL=C sort -k1,1 -k2,2n \
+      | awk 'BEGIN{OFS="\t"} {if ($1==c && $2<=e) {if ($3>e) e=$3} else {if (c!="") print c,s,e; c=$1; s=$2; e=$3}} END{if (c!="") print c,s,e}' \
+      > "$SRC/targets.bed"
+  fi
+  log "gnomAD target regions: $(wc -l < "$SRC/targets.bed") intervals in $SRC/targets.bed"
+}
+
+gnomad() {
+  local kind chr out
+  targets_bed
+  # Frequencies, through fastVEP's own script: it retries failed batches and refuses to build a chromosome
+  # with a hole in it, because a hole in a frequency database reads as "absent from gnomAD" (PM2).
+  # shellcheck disable=SC2086
+  FASTVEP=$FASTVEP REGIONS=$SRC/targets.bed EXTRACTS=$SRC/gnomad_${GNOMAD_RELEASE}_extracts SA_DB=$SA JOBS=$JOBS \
+    bash "$SA_SCRIPTS/build_gnomad_release_per_chrom.sh" "$GNOMAD_RELEASE" $CHROMS
+  record gnomad "gnomad_${GNOMAD_RELEASE}" "gs://gcp-public-data--gnomad/release/4.1/vcf/$GNOMAD_RELEASE" "regions=$(wc -l < "$SRC/targets.bed") pad=$PAD"
+  # SpliceAI and PhyloP come out of the same gnomAD records (exomes or genomes; the joint release has neither).
+  kind=exomes; [[ $GNOMAD_RELEASE == genomes ]] && kind=genomes
+  out=$SRC/gnomad_scores
+  mkdir -p "$out"
+  for chr in $CHROMS; do
+    if built "$SA/spliceai_chr$chr" && built "$SA/phylop_chr$chr"; then continue; fi
+    python3 "$FASTVEP_HOME/scripts/extract_gnomad_scores.py" --chrom "$chr" --regions "$SRC/targets.bed" --kind "$kind" --out-dir "$out"
+    "$FASTVEP" sa-build --source spliceai -i "$out/spliceai_chr$chr.vcf" -o "$SA/spliceai_chr$chr" --assembly GRCh38 --chunk-bits 16
+    "$FASTVEP" sa-build --source phylop -i "$out/phylop_chr$chr.tsv" -o "$SA/phylop_chr$chr" --assembly GRCh38 --chunk-bits 16
+    rm -f "$out/spliceai_chr$chr.vcf" "$out/phylop_chr$chr.tsv"
+  done
+  record gnomad "spliceai+phylop" "gnomAD v4.1 $kind (spliceai_ds_max, phylop)" "chroms=$CHROMS"
+}
+
+check() {
+  log "probing the ACMG stack with fastVEP's check_acmg_stack.py"
+  python3 "$FASTVEP_HOME/scripts/check_acmg_stack.py" --gff3 "$GFF3" --fasta "$FASTA" --sa-dir "$SA" --fastvep "$FASTVEP"
+}
+
+for c in "${COMPONENTS[@]}"; do
+  case $c in
+    all) reference; exomiser; clinvar; clinvar_protein; gnomad_genes; clingen; repeatmasker; revel; gnomad; check ;;
+    fastvep) clinvar; clinvar_protein; gnomad_genes; clingen; repeatmasker; revel; gnomad ;;
+    reference|exomiser|clinvar|clinvar_protein|gnomad_genes|clingen|repeatmasker|revel|gnomad|check) "$c" ;;
+    *) die "unknown component '$c' (see vprio-data --help)" ;;
+  esac
+done
+log "done; sources and versions are listed in $MANIFEST"

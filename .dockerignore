@@ -1,0 +1,21 @@
+# An allowlist: only the code reaches the build context, so case VCFs, results and reference
+# data in this folder can never end up in the image.
+*
+!vprio/
+!tests/
+!docker/
+!pyproject.toml
+!README.md
+!config.example.toml
+
+# Nothing generated or patient-shaped inside the allowed folders either.
+**/__pycache__
+**/*.pyc
+**/*.vcf
+**/*.vcf.gz
+**/*.bcf
+**/*.bam
+**/*.cram
+**/*.ped
+# ...except the two public ClinVar records from fastVEP's benchmark that the tests read.
+!tests/data/fastvep_benchmark_excerpt.vcf

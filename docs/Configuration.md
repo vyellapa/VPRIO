@@ -1,0 +1,62 @@
+# Configuration
+
+vprio reads a TOML file. The image has one built in, at `/opt/vprio/config.toml`, with every data path under
+`/data`. Pass your own with `--config`, or set `VPRIO_CONFIG`. `config.example.toml` in the repository
+shows every key.
+
+A misspelt key or section is an error, not a silent default. Relative paths are read from the config file's
+folder.
+
+## [general]
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `assembly` | `GRCh38` | `GRCh38` or `GRCh37` |
+| `bcftools` | `bcftools` | Path or name of bcftools |
+| `reference_fasta` | | Reference FASTA. Used to left-align indels, and given to fastVEP (without it, fastVEP makes no missense calls) |
+
+## [exomiser]
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` (`true` in the image) | Run Exomiser when the case has HPO terms |
+| `java` | `java` | Path or name of Java (Exomiser 15 needs Java 21) |
+| `jar` | | Path to `exomiser-cli-<version>.jar` |
+| `data_directory` | | Folder holding `<version>_hg38/` and `<version>_phenotype/` |
+| `data_version` | | Genome data release, such as `2512` |
+| `phenotype_data_version` | `data_version` | Phenotype data release |
+| `preset` | `exome` | `exome`, or `genome` (Genomiser, which needs `remm_path`) |
+| `remm_path` | | REMM scores, for the `genome` preset |
+| `subcommand` | `analyse` | Exomiser 15.x; set to `""` for 14.x and earlier |
+| `java_opts` | `["-Xmx12g"]` | Java options |
+
+## [fastvep]
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` (`true` in the image) | Run fastVEP's ACMG classification |
+| `binary` | `fastvep` | Path or name of fastVEP |
+| `gff3` | | Gene models |
+| `transcript_cache` | | A pre-built `fastvep cache`, so runs never write next to the GFF3 |
+| `sa_dir` | | fastVEP's annotation databases |
+| `acmg_config` | | Optional TOML of fastVEP thresholds and per-gene overrides |
+| `functional_evidence` | | Optional curator-approved PS3/BS3 rows |
+| `check_stack_script` | | fastVEP's `check_acmg_stack.py`, run before each case. It stops the run if a source is missing (set in the image) |
+| `keep_annotated_vcf` | `false` | Also keep fastVEP's whole annotated VCF |
+
+## [prioritisation]
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `top_n` | `10` | Exomiser gene ranks that reach tier 3 on rank alone |
+| `pheno_score_min` | `0.6` | Exomiser phenotype score that counts as support |
+| `max_af_dominant` | `0.001` | gnomAD popmax for dominant and de novo calls |
+| `max_af_recessive` | `0.01` | gnomAD popmax for recessive, X-linked and mitochondrial calls |
+| `vus_points_min` | `3` | ACMG points for a VUS to count as pathogenic-leaning |
+| `require_pass` | `true` | Ignore records whose FILTER is not PASS |
+| `gene_list_mode` | `boost` | `boost` or `filter` |
+| `panel_min_confidence` | `3` | PanelApp confidence kept from JSON gene lists (3 = green) |
+| `min_parent_depth` | `10` | Parental read depth below which a de novo call is flagged |
+
+These are starting values. Set them on your own solved cases. `--top-n`, `--pheno-score-min` and
+`--gene-list-mode` override them for one run.

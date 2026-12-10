@@ -1,0 +1,15 @@
+#!/bin/sh
+# Runs the given command. When VPRIO_EXTRA_CA names a PEM file (a network's TLS-inspection root, for
+# instance), it is trusted alongside the system roots by curl, htslib (tabix) and Python, for this
+# container only; nothing in the image changes.
+set -e
+if [ -n "${VPRIO_EXTRA_CA:-}" ]; then
+  if [ ! -r "$VPRIO_EXTRA_CA" ]; then
+    echo "vprio: VPRIO_EXTRA_CA=$VPRIO_EXTRA_CA is not a readable file (mount it into the container)" >&2
+    exit 2
+  fi
+  bundle=/tmp/vprio-ca-bundle.pem
+  cat /etc/ssl/certs/ca-certificates.crt "$VPRIO_EXTRA_CA" > "$bundle"
+  export SSL_CERT_FILE="$bundle" CURL_CA_BUNDLE="$bundle" REQUESTS_CA_BUNDLE="$bundle"
+fi
+exec "$@"

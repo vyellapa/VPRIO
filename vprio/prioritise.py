@@ -1,0 +1,536 @@
+"""Turn annotated variants, Exomiser ranks and gene lists into tiered findings.
+
+A finding is one gene, one mode of inheritance, and the variant(s) whose genotypes fit it:
+one variant for a dominant, hemizygous, mitochondrial or homozygous call, two for a compound
+heterozygote. Every tier is printed with its reason, so a reviewer can see why a line is where it is.
+
+Tiers (fastVEP's class is the classification of record):
+  1  every variant P/LP, genotype fits, and supported by phenotype (Exomiser) or a gene list
+  2  P/LP that fits but lacks that support; P/LP + VUS compound het with support; de novo
+     VUS in a dominant gene with support or >= vus_points_min points; VUS with >= vus_points_min
+     points and support
+  3  other genotype-compatible candidates in Exomiser's top N; P/LP + VUS compound het without
+     support; protein-altering or splice VUS in a gene-list gene
+A single P/LP heterozygous variant in a recessive gene with support is listed separately as a
+possible missed second hit (CNV/SV, deep intronic, low coverage).
+"""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+
+from .acmg import CLASS_RANK
+from .case import Case, GeneList
+from .exomiser import ExomiserRow
+from .fastvep import AnnotatedVariant, GeneAnnot, GeneInfo
+from .inheritance import (
+    chrom_mois,
+    mois_from_text,
+    norm_moi,
+    parent_carries,
+    parent_depth_low,
+    phase_of,
+    transmission,
+    zygosity,
+)
+from .vcf import Genotype, Key
+
+PROTEIN_IMPACTS = frozenset({"HIGH", "MODERATE"})
+
+
+@dataclass
+class Settings:
+    top_n: int = 10  # Exomiser gene ranks that reach tier 3 on rank alone
+    pheno_score_min: float = 0.6  # Exomiser gene phenotype score that counts as support
+    max_af_dominant: float = 0.001  # gnomAD popmax, dominant and de novo calls
+    max_af_recessive: float = 0.01  # gnomAD popmax, recessive, X-linked and mitochondrial calls
+    vus_points_min: int = 3  # ACMG points for a VUS to count as pathogenic-leaning
+    require_pass: bool = True
+    gene_list_mode: str = "boost"  # "boost": lists add support; "filter": report listed genes only
+    panel_min_confidence: int = 3  # PanelApp confidence level kept from JSON gene lists (3 = green)
+    min_parent_depth: int = 10  # parental read depth below which a de novo call is flagged
+
+
+def is_qualifying(g: GeneAnnot) -> bool:
+    """Whether a variant's effect on a gene is worth testing against the gene's inheritance."""
+    if g.source == "exomiser":
+        return True  # Exomiser has already filtered on frequency, effect and pathogenicity
+    if g.acmg_class in ("P", "LP"):
+        return True
+    if g.acmg_class in ("B", "LB"):
+        return False
+    return g.impact in PROTEIN_IMPACTS or "splice" in g.consequence or g.acmg_points >= 2
+
+
+@dataclass
+class FindingVariant:
+    variant: AnnotatedVariant
+    gene: GeneAnnot
+    proband_gt: Genotype
+    zygosity: str
+    transmission: str
+    exomiser: ExomiserRow | None = None
+
+    @property
+    def strength(self) -> tuple[int, int, float]:
+        vs = self.exomiser.variant_score if self.exomiser and self.exomiser.variant_score is not None else 0.0
+        return (CLASS_RANK.get(self.gene.acmg_class or "", 3), self.gene.acmg_points, vs)
+
+
+@dataclass
+class Finding:
+    gene: str
+    moi: str
+    variants: list[FindingVariant]
+    evidence: str
+    flags: list[str] = field(default_factory=list)
+    pheno_score: float | None = None
+    exomiser_rank: int | None = None
+    exomiser_gene_score: float | None = None
+    gene_lists: list[str] = field(default_factory=list)
+    disease: str = ""
+    tier: int | None = None
+    reason: str = ""
+    rank: int | None = None
+
+    @property
+    def max_points(self) -> int:
+        return max((fv.gene.acmg_points for fv in self.variants), default=0)
+
+
+@dataclass
+class SecondHit:
+    gene: str
+    variant: FindingVariant
+    pheno_score: float | None
+    gene_lists: list[str]
+    note: str
+
+
+@dataclass
+class AnnotatedRow:
+    """One candidate variant in one gene, annotated, whether or not it reached a tier."""
+
+    fv: FindingVariant
+    gene_inheritance: str
+    pheno_score: float | None
+    exomiser_rank: int | None
+    gene_lists: list[str]
+    disease: str
+    finding: Finding | None  # the highest-ranked finding the variant belongs to, tiered or not
+    no_fit: list[str]  # why no mode of inheritance fits, when none does
+    second_hit: bool
+
+
+@dataclass
+class Result:
+    findings: list[Finding]
+    second_hits: list[SecondHit]
+    stats: dict[str, int]
+    annotated: list[AnnotatedRow] = field(default_factory=list)
+
+
+def prioritise(
+    variants: list[AnnotatedVariant],
+    gene_info: dict[str, GeneInfo],
+    exomiser_rows: list[ExomiserRow] | None,
+    case: Case,
+    gene_lists: list[GeneList],
+    *,
+    phenotype_given: bool,
+    settings: Settings,
+    assembly: str,
+) -> Result:
+    stats: Counter[str] = Counter()
+    rows = exomiser_rows or []
+    ex_by_key: dict[Key, list[ExomiserRow]] = defaultdict(list)
+    ex_by_gene: dict[str, list[ExomiserRow]] = defaultdict(list)
+    for r in rows:
+        ex_by_key[r.key].append(r)
+        ex_by_gene[r.gene].append(r)
+    stats["exomiser_rows"] = len(rows)
+    stats["exomiser_variants_not_annotated"] = len({r.key for r in rows} - {v.key for v in variants})
+
+    per_gene: dict[str, list[FindingVariant]] = defaultdict(list)
+    for v in variants:
+        pgt = v.genotypes.get(case.proband)
+        if pgt is None or pgt.alt_copies() == 0:
+            stats["variants_not_in_proband"] += 1
+            continue
+        stats["variants_considered"] += 1
+        z = zygosity(pgt, v.key[0], v.key[1], case.sex, assembly)
+        t = transmission(
+            pgt,
+            v.genotypes.get(case.mother) if case.mother else None,
+            v.genotypes.get(case.father) if case.father else None,
+        )
+        for g in v.genes:
+            if not is_qualifying(g):
+                continue
+            ex = next((r for r in sorted(ex_by_key.get(v.key, []), key=lambda r: r.rank) if r.gene == g.symbol), None)
+            per_gene[g.symbol].append(FindingVariant(v, g, pgt, z, t, ex))
+    stats["genes_with_qualifying_variants"] = len(per_gene)
+
+    findings: list[Finding] = []
+    every_finding: list[Finding] = []
+    second_hits: list[SecondHit] = []
+    no_fit: dict[tuple[str, Key], list[str]] = defaultdict(list)
+    inheritance_text: dict[str, str] = {}
+    for symbol in sorted(per_gene):
+        fvs = per_gene[symbol]
+        allowed = chrom_mois(fvs[0].variant.key[0])
+        mois = _gene_mois(symbol, fvs, gene_info, ex_by_gene, gene_lists) & allowed
+        gene_flags: list[str] = []
+        if not mois:
+            mois = allowed
+            gene_flags.append("gene inheritance not annotated: every mode was tried")
+        inheritance_text[symbol] = "/".join(sorted(mois)) + (" (not annotated; all tried)" if gene_flags else "")
+        gene_findings: list[Finding] = []
+        for moi in sorted(mois):
+            gene_findings.extend(_findings_for_moi(symbol, moi, fvs, case, settings, gene_flags, stats, no_fit))
+        gene_findings = _merge_same_variants(gene_findings)
+        for f in gene_findings:
+            _annotate(f, ex_by_gene, gene_lists, gene_info)
+            _assign_tier(f, settings, phenotype_given)
+        stats["findings_below_tier_3"] += sum(1 for f in gene_findings if f.tier is None)
+        every_finding.extend(gene_findings)
+        findings.extend(f for f in gene_findings if f.tier is not None)
+        second_hits.extend(_second_hits(symbol, mois, fvs, gene_findings, case, settings, ex_by_gene, gene_lists))
+
+    if settings.gene_list_mode == "filter" and gene_lists:
+        findings = [f for f in findings if f.gene_lists]
+        second_hits = [h for h in second_hits if h.gene_lists]
+    findings.sort(key=_sort_key)
+    for i, f in enumerate(findings, 1):
+        f.rank = i
+    annotated = _annotated_rows(per_gene, every_finding, second_hits, no_fit, inheritance_text, ex_by_gene, gene_lists, gene_info)
+    if settings.gene_list_mode == "filter" and gene_lists:
+        annotated = [r for r in annotated if r.gene_lists]
+    for tier in (1, 2, 3):
+        stats[f"tier_{tier}"] = sum(1 for f in findings if f.tier == tier)
+    stats["second_hit_flags"] = len(second_hits)
+    stats["annotated_variant_rows"] = len(annotated)
+    return Result(findings=findings, second_hits=second_hits, stats=dict(stats), annotated=annotated)
+
+
+def _annotated_rows(
+    per_gene: dict[str, list[FindingVariant]],
+    every_finding: list[Finding],
+    second_hits: list[SecondHit],
+    no_fit: dict[tuple[str, Key], list[str]],
+    inheritance_text: dict[str, str],
+    ex_by_gene: dict[str, list[ExomiserRow]],
+    gene_lists: list[GeneList],
+    gene_info: dict[str, GeneInfo],
+) -> list[AnnotatedRow]:
+    """Every candidate variant in every gene, sorted: tiered findings in rank order first, then the rest."""
+    member: dict[tuple[str, Key], list[Finding]] = defaultdict(list)
+    for f in every_finding:
+        for fv in f.variants:
+            member[(f.gene, fv.variant.key)].append(f)
+    flagged = {(h.gene, h.variant.variant.key) for h in second_hits}
+    rows: list[AnnotatedRow] = []
+    for symbol, fvs in per_gene.items():
+        ex = ex_by_gene.get(symbol, [])
+        best = min(ex, key=lambda r: r.rank) if ex else None
+        disease = best.disease_name if best and best.disease_name else ""
+        if not disease and symbol in gene_info and gene_info[symbol].omim:
+            disease = "; ".join(gene_info[symbol].omim[:3])
+        ids = {fv.gene.gene_id for fv in fvs if fv.gene.gene_id}
+        lists = [gl.name for gl in gene_lists if gl.contains(symbol, ids)]
+        pheno = max((r.gene_pheno for r in ex if r.gene_pheno is not None), default=None)
+        for fv in fvs:
+            key = (symbol, fv.variant.key)
+            fs = member.get(key, [])
+            chosen = min(fs, key=lambda f: (f.tier is None, f.rank or 10**9, f.tier or 9)) if fs else None
+            rows.append(
+                AnnotatedRow(
+                    fv=fv,
+                    gene_inheritance=inheritance_text.get(symbol, ""),
+                    pheno_score=pheno,
+                    exomiser_rank=best.rank if best else None,
+                    gene_lists=lists,
+                    disease=disease,
+                    finding=chosen,
+                    no_fit=[] if fs else no_fit.get(key, []),
+                    second_hit=key in flagged,
+                )
+            )
+
+    def order(r: AnnotatedRow) -> tuple:
+        f = r.finding
+        tiered = f is not None and f.rank is not None
+        return (
+            0 if tiered else 1,
+            f.rank if tiered else 0,
+            -CLASS_RANK.get(r.fv.gene.acmg_class or "", 0),
+            -r.fv.gene.acmg_points,
+            -(r.pheno_score or 0.0),
+            r.exomiser_rank if r.exomiser_rank is not None else 10**9,
+            r.fv.gene.symbol,
+            r.fv.variant.key,
+        )
+
+    return sorted(rows, key=order)
+
+
+def _gene_mois(
+    symbol: str,
+    fvs: list[FindingVariant],
+    gene_info: dict[str, GeneInfo],
+    ex_by_gene: dict[str, list[ExomiserRow]],
+    gene_lists: list[GeneList],
+) -> set[str]:
+    mois: set[str] = set()
+    for r in ex_by_gene.get(symbol, []):
+        mois |= norm_moi(r.moi)
+    if symbol in gene_info:
+        mois |= gene_info[symbol].mois
+    for fv in fvs:
+        for moi, _cls, _crit in fv.gene.acmg_by_moi:
+            mois |= norm_moi(moi)
+    for gl in gene_lists:
+        if symbol.upper() in gl.moi:
+            mois |= mois_from_text(gl.moi[symbol.upper()])
+    return mois
+
+
+def _rare(fv: FindingVariant, max_af: float) -> bool:
+    af = fv.variant.gnomad_af
+    return af is None or af <= max_af
+
+
+def _findings_for_moi(
+    symbol: str,
+    moi: str,
+    fvs: list[FindingVariant],
+    case: Case,
+    s: Settings,
+    gene_flags: list[str],
+    stats: Counter,
+    no_fit: dict[tuple[str, Key], list[str]],
+) -> list[Finding]:
+    """Findings for one mode; for a variant that fits no mode, `no_fit` collects why, for the annotated list."""
+    out: list[Finding] = []
+    if moi in ("AD", "XLD", "MT", "XLR"):
+        max_af = s.max_af_dominant if moi in ("AD", "XLD") else s.max_af_recessive
+        for fv in fvs:
+            if moi == "XLR" and fv.zygosity != "hemi":
+                continue  # heterozygous and homozygous X calls go through the recessive branch below
+            if not _rare(fv, max_af):
+                stats["too_common_for_mode"] += 1
+                no_fit[(symbol, fv.variant.key)].append(f"{moi}: gnomAD popmax above {max_af:g}")
+                continue
+            ok, why, extra = _single_fit(moi, fv, case, s)
+            if ok:
+                out.append(Finding(symbol, moi, [fv], why, gene_flags + extra))
+            else:
+                stats["inheritance_mismatch"] += 1
+                no_fit[(symbol, fv.variant.key)].append(f"{moi}: {why}")
+    if moi in ("AR", "XLR"):
+        rare = [fv for fv in fvs if fv.zygosity in ("het", "hom") and _rare(fv, s.max_af_recessive)]
+        for fv in fvs:
+            if fv.zygosity in ("het", "hom") and fv not in rare:
+                no_fit[(symbol, fv.variant.key)].append(f"{moi}: gnomAD popmax above {s.max_af_recessive:g}")
+        for fv in rare:
+            if fv.zygosity == "hom":
+                ok, why, extra = _hom_fit(fv, case)
+                if ok:
+                    out.append(Finding(symbol, moi, [fv], why, gene_flags + extra))
+                else:
+                    stats["inheritance_mismatch"] += 1
+                    no_fit[(symbol, fv.variant.key)].append(f"{moi}: {why}")
+        hets = sorted((fv for fv in rare if fv.zygosity == "het"), key=lambda fv: fv.strength, reverse=True)
+        pair = _best_pair(hets)
+        if pair is not None:
+            a, b, why, extra = pair
+            out.append(Finding(symbol, moi, [a, b], why, gene_flags + extra))
+        else:
+            for fv in hets:
+                no_fit[(symbol, fv.variant.key)].append(f"{moi}: no second variant on the other allele")
+    return out
+
+
+def _single_fit(moi: str, fv: FindingVariant, case: Case, s: Settings) -> tuple[bool, str, list[str]]:
+    z, t, v = fv.zygosity, fv.transmission, fv.variant
+    extra: list[str] = []
+    mother = v.genotypes.get(case.mother) if case.mother else None
+    father = v.genotypes.get(case.father) if case.father else None
+    if t == "de_novo" and parent_depth_low(mother, father, s.min_parent_depth):
+        extra.append(f"a parent has read depth below {s.min_parent_depth}: de novo call uncertain")
+    if moi == "MT":
+        maternal = parent_carries(mother)
+        why = {True: "mitochondrial; also detected in mother", False: "mitochondrial; not detected in mother"}
+        return True, why.get(maternal, "mitochondrial"), extra + ["heteroplasmy level not assessed"]
+    if moi == "XLR":
+        if t == "paternal":
+            return False, "hemizygous allele seen only in the father", []
+        why = {"de_novo": "hemizygous; de novo", "maternal": "hemizygous; inherited from mother"}
+        return True, why.get(t, "hemizygous"), extra
+    if z not in ("het", "hom", "hemi"):
+        return False, "no ALT allele", []
+    if t == "de_novo":
+        return True, "de novo", extra
+    roles = {"maternal": ["mother"], "paternal": ["father"], "both_parents": ["mother", "father"]}.get(t)
+    if roles:
+        ids = [case.mother if r == "mother" else case.father for r in roles]
+        status = [case.affected.get(i) for i in ids]
+        names = " and ".join(roles)
+        if any(st is True for st in status):
+            return True, f"inherited from affected {names}", extra
+        if all(st is False for st in status):
+            return False, f"inherited from unaffected {names}", []
+        return True, f"inherited from {names}", extra + ["parent's affected status unknown"]
+    return True, "inheritance unknown (parents not fully genotyped)", extra
+
+
+def _hom_fit(fv: FindingVariant, case: Case) -> tuple[bool, str, list[str]]:
+    v = fv.variant
+    mother = v.genotypes.get(case.mother) if case.mother else None
+    father = v.genotypes.get(case.father) if case.father else None
+    for role, sid, g in (("mother", case.mother, mother), ("father", case.father, father)):
+        if g is not None and g.called and g.alt_copies() == len(g.alleles) and case.affected.get(sid) is False:
+            return False, f"unaffected {role} is homozygous", []
+    pm, pf = parent_carries(mother), parent_carries(father)
+    if pm and pf:
+        return True, "homozygous; both parents carriers", []
+    if pm is False or pf is False:
+        return True, "homozygous; a parent is not a carrier", ["check for a deletion of the other allele or uniparental disomy"]
+    return True, "homozygous", []
+
+
+def _best_pair(hets: list[FindingVariant]) -> tuple[FindingVariant, FindingVariant, str, list[str]] | None:
+    """The strongest two heterozygous variants not known to be on the same allele."""
+    for i in range(len(hets)):
+        for j in range(i + 1, len(hets)):
+            a, b = hets[i], hets[j]
+            if a.variant.key == b.variant.key:
+                continue
+            phase, why = phase_of(a.transmission, b.transmission, a.proband_gt, b.proband_gt)
+            if phase == "cis":
+                continue
+            extra = [] if phase == "trans" else ["phase unknown: confirm the variants are on different alleles"]
+            return a, b, f"compound heterozygous; {why}", extra
+    return None
+
+
+def _merge_same_variants(fs: list[Finding]) -> list[Finding]:
+    """One finding per variant set: a hemizygous variant fitting XLD and XLR is one line, 'XLD/XLR'."""
+    merged: dict[tuple, Finding] = {}
+    for f in fs:
+        k = tuple(sorted(fv.variant.key for fv in f.variants))
+        if k in merged:
+            m = merged[k]
+            m.moi = "/".join(sorted(set(m.moi.split("/")) | {f.moi}))
+            m.flags.extend(fl for fl in f.flags if fl not in m.flags)
+        else:
+            merged[k] = f
+    return list(merged.values())
+
+
+def _annotate(f: Finding, ex_by_gene: dict[str, list[ExomiserRow]], gene_lists: list[GeneList], gene_info: dict[str, GeneInfo]) -> None:
+    rows = ex_by_gene.get(f.gene, [])
+    if rows:
+        modes = set(f.moi.split("/"))
+        matching = [r for r in rows if norm_moi(r.moi) & modes] or rows
+        best = min(matching, key=lambda r: r.rank)
+        f.exomiser_rank = best.rank
+        f.exomiser_gene_score = best.gene_combined
+        scores = [r.gene_pheno for r in rows if r.gene_pheno is not None]
+        f.pheno_score = max(scores) if scores else None
+        f.disease = best.disease_name
+    ids = {fv.gene.gene_id for fv in f.variants if fv.gene.gene_id}
+    f.gene_lists = [gl.name for gl in gene_lists if gl.contains(f.gene, ids)]
+    if not f.disease and f.gene in gene_info and gene_info[f.gene].omim:
+        f.disease = "; ".join(gene_info[f.gene].omim[:3])
+
+
+def _assign_tier(f: Finding, s: Settings, phenotype_given: bool) -> None:
+    classes = [fv.gene.acmg_class for fv in f.variants]
+    support: list[str] = []
+    if f.pheno_score is not None and f.pheno_score >= s.pheno_score_min:
+        support.append(f"phenotype score {f.pheno_score:.2f}")
+    if f.gene_lists:
+        support.append("on gene list " + ", ".join(f.gene_lists))
+    if support:
+        backing = "; ".join(support)
+    elif phenotype_given:
+        backing = "no phenotype or gene-list support"
+    else:
+        backing = "no phenotype or gene list given"
+    all_plp = all(c in ("P", "LP") for c in classes)
+    any_plp = any(c in ("P", "LP") for c in classes)
+    de_novo = f.moi in ("AD", "XLD") and any(fv.transmission == "de_novo" for fv in f.variants)
+    points = f.max_points
+    in_top_n = f.exomiser_rank is not None and f.exomiser_rank <= s.top_n
+    protein = any(fv.gene.impact in PROTEIN_IMPACTS or "splice" in fv.gene.consequence for fv in f.variants)
+    label = "/".join(c or "unclassified" for c in classes)
+
+    if all_plp:
+        f.tier = 1 if support else 2
+        f.reason = f"{label}; {f.evidence}; {backing}"
+    elif any_plp:
+        f.tier = 2 if support else 3
+        f.reason = f"{label}; {f.evidence}; {backing}"
+    elif de_novo and (support or points >= s.vus_points_min):
+        f.tier = 2
+        f.reason = f"{label} de novo in a dominant gene; {points} ACMG points; {backing}"
+    elif support and points >= s.vus_points_min:
+        f.tier = 2
+        f.reason = f"{label} with {points} ACMG points; {f.evidence}; {backing}"
+    elif in_top_n:
+        f.tier = 3
+        f.reason = f"{label}; Exomiser rank {f.exomiser_rank}; {f.evidence}; {backing}"
+    elif f.gene_lists and protein:
+        f.tier = 3
+        f.reason = f"{label} protein-altering or splice variant; {f.evidence}; {backing}"
+    else:
+        f.tier = None
+        f.reason = f"{label}; below tier 3"
+
+
+def _sort_key(f: Finding) -> tuple:
+    return (
+        f.tier,
+        -(f.pheno_score or 0.0),
+        0 if f.gene_lists else 1,
+        -f.max_points,
+        f.exomiser_rank if f.exomiser_rank is not None else 10**9,
+        f.gene,
+    )
+
+
+def _second_hits(
+    symbol: str,
+    mois: set[str],
+    fvs: list[FindingVariant],
+    gene_findings: list[Finding],
+    case: Case,
+    s: Settings,
+    ex_by_gene: dict[str, list[ExomiserRow]],
+    gene_lists: list[GeneList],
+) -> list[SecondHit]:
+    recessive = "AR" in mois or ("XLR" in mois and case.sex == "female")
+    if not recessive or any(set(f.moi.split("/")) & {"AR", "XLR"} for f in gene_findings):
+        return []
+    reported = {fv.variant.key for f in gene_findings for fv in f.variants}
+    rows = ex_by_gene.get(symbol, [])
+    pheno = max((r.gene_pheno for r in rows if r.gene_pheno is not None), default=None)
+    listed = [gl.name for gl in gene_lists if gl.contains(symbol, {fv.gene.gene_id for fv in fvs})]
+    if not ((pheno is not None and pheno >= s.pheno_score_min) or listed):
+        return []
+    return [
+        SecondHit(
+            gene=symbol,
+            variant=fv,
+            pheno_score=pheno,
+            gene_lists=listed,
+            note="one P/LP allele in a recessive gene: look for a second hit (CNV/SV, deep intronic, low coverage)",
+        )
+        for fv in fvs
+        if fv.zygosity == "het"
+        and fv.gene.acmg_class in ("P", "LP")
+        and fv.variant.key not in reported
+        and _rare(fv, s.max_af_recessive)
+    ]

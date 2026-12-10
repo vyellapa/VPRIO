@@ -1,0 +1,81 @@
+# Installation
+
+The image `vyellapa/vprio` holds the code and the tools, and no data:
+
+- vprio, and `vprio-data`, which builds the reference data
+- Exomiser 15.1.0's command line, on Java 21
+- fastVEP 0.6.2
+- bcftools 1.19, samtools 1.19.2 and tabix, from Ubuntu 24.04
+- Python 3.12
+
+It is published for linux/amd64 and linux/arm64.
+
+| Version | Digest |
+| --- | --- |
+| 0.1.1 | `sha256:3ca722c6869b129e9b597ad7b5d8b393608c7d5206f5d8d645299320f62274fc` |
+| 0.1.0 | `sha256:982feed12f6c6cd390eb10f63eb5d47b181e6a5eb5b2ffdbc2881134b390a5aa` |
+
+For clinical work, pull by digest: a tag can be moved, a digest cannot.
+
+## Docker
+
+```bash
+docker pull vyellapa/vprio@sha256:3ca722c6869b129e9b597ad7b5d8b393608c7d5206f5d8d645299320f62274fc
+docker run --rm vyellapa/vprio:0.1.1 vprio --version
+```
+
+On Linux, add `--user "$(id -u):$(id -g)"` to `docker run`, so that the files written to `/data` and to the
+results folder belong to you.
+
+## Apptainer or Singularity (HPC clusters)
+
+Most clusters run Apptainer rather than Docker. The same image should work there, but this route has not
+been tested yet.
+
+```bash
+apptainer pull vprio.sif docker://vyellapa/vprio@sha256:3ca722c6869b129e9b597ad7b5d8b393608c7d5206f5d8d645299320f62274fc
+apptainer run --bind /path/to/vprio-data:/data vprio.sif vprio check
+apptainer run --bind /path/to/vprio-data:/data,"$PWD":/case vprio.sif \
+  vprio run --vcf /case/sample.vcf.gz --hpo-file /case/hpo.txt --out /case/results
+```
+
+Use `apptainer run`, not `exec`, so that the image's entrypoint runs. The entrypoint applies
+`VPRIO_EXTRA_CA` (see [Troubleshooting](Troubleshooting.md)).
+
+## From source
+
+vprio needs Python 3.11 or newer and nothing from PyPI. It finds the tools and the data through its config
+file.
+
+```bash
+git clone https://github.com/vyellapa/VPRIO.git
+cd VPRIO
+pip install -e .                     # or run in place: python3 -m vprio ...
+python3 -m unittest discover -s tests -t .
+cp config.example.toml config.toml   # then point it at your Exomiser, fastVEP and data
+vprio check --config config.toml
+```
+
+## Building the image
+
+```bash
+docker build -t vprio .
+```
+
+The build downloads the fastVEP release binary and the Exomiser release, and checks each against its
+published SHA-256 checksum. It also fetches fastVEP's scripts at the same tag. Then it runs the test suite,
+so a build with failing tests fails. The `.dockerignore` is an allowlist: VCFs, results and data in the
+folder never reach the build.
+
+On a network that inspects TLS, pass the proxy's root certificate as a build secret. Only the download stage
+uses it, and it never reaches the image:
+
+```bash
+docker build --secret id=extra_ca,src=root-ca.pem -t vprio .
+```
+
+To build both architectures and push:
+
+```bash
+docker buildx build --platform linux/amd64,linux/arm64 -t <you>/vprio:<version> --push .
+```

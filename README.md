@@ -1,0 +1,199 @@
+# vprio: rare-disease variant prioritisation
+
+`vprio` takes a genotyped VCF (singleton, trio or family) and, optionally, HPO terms, gene lists and a
+pedigree, and writes a tiered list of candidate diagnoses for a clinical scientist to review.
+
+It runs in five stages:
+
+1. **Normalise** with bcftools: the family's samples, multi-allelic records split, indels left-aligned.
+2. **Rank by phenotype** with [Exomiser](https://exomiser.readthedocs.io/) 15.x, when HPO terms are given.
+3. **Classify** with fastVEP (`annotate --acmg`), the ACMG classification of record. Its output is
+   streamed, so a genome is never held in memory: only variants the proband carries, that pass
+   filters, are rare, and could matter are kept.
+4. **Prioritise**: test each gene's variants against its modes of inheritance, then tier them.
+5. **Report**: TSV, JSON, HTML and a provenance manifest.
+
+Not here yet: literature evidence (functional studies, case reports, segregation), and SV/CNV,
+repeat-expansion and mtDNA-heteroplasmy analysis.
+
+It needs Python 3.11+ and nothing else from PyPI. The external tools are optional, as listed below.
+
+**Documentation:** the [wiki](https://github.com/vyellapa/VPRIO/wiki) covers installation, reference data,
+running a case, outputs, configuration and troubleshooting. Its pages are kept in [`docs/`](docs/Home.md).
+
+## Quick start
+
+```bash
+pip install -e .                       # or run in place with: python3 -m vprio ...
+cp config.example.toml config.toml     # then edit the paths
+vprio check --config config.toml       # tests every tool and data path
+
+vprio run --config config.toml \
+  --vcf trio.vcf.gz --ped family.ped \
+  --hpo HP:0001250,HP:0001263 \
+  --gene-list epilepsy=epilepsy_panel.tsv \
+  --out results/case01
+```
+
+Open `results/case01/report.html`.
+
+## Docker
+
+The image `vyellapa/vprio` holds the code and the tools, and nothing else: vprio, Exomiser 15.1.0's
+command line, fastVEP v0.6.2, bcftools, samtools, Java 21 and Python 3. Reference data lives in a folder
+you mount at `/data`, which the image's `vprio-data` command builds. Case files and results live in
+another mounted folder, so nothing patient-derived ever becomes part of an image.
+
+Published for linux/amd64 and linux/arm64. Clinical runs should pin a digest
+(`vyellapa/vprio@sha256:...`), because a tag can be moved and a digest cannot.
+
+| Version | Digest | Changes |
+| --- | --- | --- |
+| 0.1.1 | `sha256:3ca722c6869b129e9b597ad7b5d8b393608c7d5206f5d8d645299320f62274fc` | `annotated_variants.tsv`; HPO text files read every ID on a line; `CLINVAR_VCF` for a local ClinVar file; fastVEP transcript cache, so `/data` can be read-only; a warning banner when fastVEP's data is incomplete |
+| 0.1.0 | `sha256:982feed12f6c6cd390eb10f63eb5d47b181e6a5eb5b2ffdbc2881134b390a5aa` | First release |
+
+```bash
+docker pull vyellapa/vprio:0.1.1
+
+# 1. Build the reference data, once per machine. Resumable: run it again after a stop.
+docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.1 vprio-data all
+
+# 2. Check that every tool and data source answers.
+docker run --rm -v /srv/vprio-data:/data:ro vyellapa/vprio:0.1.1 vprio check
+
+# 3. Run a case: inputs in the current folder, results written beside them.
+docker run --rm -v /srv/vprio-data:/data:ro -v "$PWD":/case vyellapa/vprio:0.1.1 \
+  vprio run --vcf /case/trio.vcf.gz --ped /case/family.ped --hpo-file /case/hpo.txt \
+  --gene-list /case/panel.tsv --out /case/results
+```
+
+`vprio-data` builds one component at a time (`vprio-data --help` lists them). Every source and
+version is recorded in `/data/MANIFEST.tsv`:
+
+| Component | Disk | Notes |
+| --- | --- | --- |
+| `reference` | ~1.2 GB | Ensembl 115 GRCh38 FASTA (bgzipped, indexed), GFF3, fastVEP transcript cache |
+| `exomiser` | 37 GB download, about twice that while unzipping | Exomiser data release 2512 (genome + phenotype) |
+| `clinvar`, `clinvar_protein`, `gnomad_genes`, `clingen`, `repeatmasker` | under 1 GB built | Small downloads |
+| `revel` | 6.5 GB while building | REVEL v1.3, for missense PP3/BP4 |
+| `gnomad` | a few GB | gnomAD v4.1 frequencies, SpliceAI and PhyloP, fetched only for exons ± 50 bp. Bound by the network: expect hours |
+| `check` | | fastVEP's probe that every source answers |
+
+- **Reusing files you already keep:** mount their folder and point `vprio-data` at them.
+  - `CLINVAR_VCF=/refs/clinvar_20261129.vcf.gz` builds ClinVar from your dated NCBI file instead of downloading. The file is still checked for NCBI's `AF_EXAC` field.
+  - `REGIONS=/refs/mane_cds_splice_pad20.bed` limits the gnomAD fetch to your regions. It is faster, but positions outside the regions read as absent from gnomAD.
+  - A VEP cache is not a substitute for the `gnomad` step: fastVEP's frequency criteria need allele numbers, homozygote counts and filters, and the cache holds frequencies only.
+- **HPC clusters (Apptainer/Singularity; not tested here):** pull the same image with `apptainer pull vprio.sif docker://vyellapa/vprio:0.1.1`. Then `apptainer run --bind /path/vprio-data:/data,"$PWD":/case vprio.sif vprio run --vcf /case/...`. Use `run`, not `exec`, so the image's entrypoint applies `VPRIO_EXTRA_CA`.
+- **Linux file ownership:** add `--user "$(id -u):$(id -g)"` so `/data` and the results belong to you.
+- **Memory:** Exomiser is given 12 GB (`java_opts`), so allow Docker at least that.
+- **Pinned versions:** Exomiser 15.1.0 with data 2512, fastVEP v0.6.2, Ensembl 115 and gnomAD v4.1. ClinVar is whatever is current when you build; set `CLINVAR_VCF_URL` to a dated weekly file to pin it.
+- **Your own settings:** put them in a TOML (see `config.example.toml`), mount it, and pass `--config`.
+- **Rebuilding the image:** use `docker build -t vprio .`. The `.dockerignore` is an allowlist, so VCFs, results and data in this folder never reach the build.
+- **Behind a TLS-inspecting proxy** (common on institutional networks), a container cannot verify some download hosts. Supply the proxy's root certificate; neither route stores it in the image:
+  - building: `docker build --secret id=extra_ca,src=root-ca.pem -t vprio .` (only the download stage uses it)
+  - running: add `-v /path/root-ca.pem:/certs/root-ca.pem:ro -e VPRIO_EXTRA_CA=/certs/root-ca.pem`
+
+## Inputs
+
+| Option | What | Notes |
+| --- | --- | --- |
+| `--vcf` | Genotyped VCF, plain or bgzipped | Required. GRCh38 by default (`assembly` in the config) |
+| `--ped` | PED file | Gives the proband, parents, sexes and affected status |
+| `--proband`, `--mother`, `--father`, `--sex` | Sample IDs, when there is no PED | Parents named this way are taken as unaffected |
+| `--hpo`, `--hpo-file`, `--phenopacket` | HPO terms | Without them Exomiser is skipped and nothing is ranked by phenotype |
+| `--gene-list [NAME=]FILE` | Gene lists (repeatable) | One symbol or Ensembl ID per line; a TSV/CSV with a `gene`/`gene_symbol`/`symbol` column (optional `inheritance` column); or PanelApp-style JSON, where genes below green are left out |
+| `--gene-list-mode` | `boost` (default) or `filter` | Boost: being on a list counts as support. Filter: only listed genes are reported |
+| `--regions BED` | Restrict the analysis to regions | |
+| `--exomiser-tsv`, `--fastvep-vcf` | Existing outputs | Re-prioritise without re-running a tool |
+
+An HPO text file (`--hpo-file`) holds one ID per line, optionally followed by a label.
+Several IDs on one line are all read, `HP_0001250` is read as `HP:0001250`, and `#` starts a comment.
+A line with no valid ID stops the run with its line number, so a mistyped term is never dropped silently.
+
+```text
+# patient phenotype
+HP:0001250	Seizure
+HP:0001263	Global developmental delay
+```
+
+## Outputs
+
+| File | Content |
+| --- | --- |
+| `annotated_variants.tsv` | **The list for an interpretation tool.** One row per candidate variant and gene, in priority order, tiered findings first. Candidates are carried by the proband, pass filters, are Exomiser-ranked or rare, and are P/LP, protein-altering, splice-affecting or at least 2 ACMG points (never B/LB). Columns: chrom/pos/ref/alt as in the analysed VCF, transcript, HGVS, consequence, zygosity, transmission, genotypes, gnomAD, ClinVar, ACMG class/points/criteria, gene inheritance, how the genotype fits it (or why not), disease, Exomiser scores, gene lists, tier, rank and reason |
+| `report.html` | The case, each tier as a table, possible missed second hits, run statistics |
+| `prioritised_variants.tsv` | One row per variant; the two variants of a compound heterozygote share a rank |
+| `prioritised_variants.json` | One object per finding, with every criterion |
+| `second_hit_flags.tsv` | A single P/LP allele in a recessive gene with phenotype or gene-list support |
+| `run_manifest.json` | Command, config, input checksums, tool versions, stage timings, statistics |
+| `logs/`, `work/` | Each tool's log; Exomiser's job files and outputs; the normalised VCF |
+
+## How variants are tiered
+
+A **finding** is a gene, a mode of inheritance, and the variants whose genotypes fit it.
+- **AD/XLD:** de novo, or inherited from an affected parent. A variant inherited from an unaffected parent does not fit.
+- **AR:** homozygous, or two heterozygous variants not on the same allele (phase from the parents or from phased genotypes).
+- **XLR in a male:** hemizygous.
+- **MT:** any call.
+
+A gene's modes come from Exomiser, from fastVEP's OMIM/ClinGen annotation, and from gene lists. If none is known, every mode is tried and the finding is flagged.
+
+| Tier | Rule |
+| --- | --- |
+| 1 | Every variant P/LP (fastVEP), the genotype fits, and supported by phenotype (Exomiser gene phenotype score ≥ 0.6) or a gene list |
+| 2 | P/LP that fits but lacks support; a P/LP + VUS compound het with support; a de novo VUS in a dominant gene with support or ≥ 3 ACMG points; a VUS with ≥ 3 points and support |
+| 3 | Another fitting candidate in Exomiser's top 10 genes; a P/LP + VUS compound het without support; a protein-altering or splice VUS in a listed gene |
+
+Within a tier, findings sort by:
+1. Phenotype score.
+2. Gene-list membership.
+3. ACMG points.
+4. Exomiser rank.
+
+Every row states its reason, for example `P/VUS; compound heterozygous; one from each parent; on gene list renal`.
+
+Rarity uses gnomAD popmax over AFR, AMR, EAS, NFE and SAS: ≤ 0.1% for dominant calls, ≤ 1% otherwise.
+
+fastVEP's class is the classification of record. Exomiser's own ACMG call is kept in the JSON for QA only, because it counts ClinVar assertions (PP5) alongside the evidence behind them.
+
+Without fastVEP, candidates come from Exomiser alone and every class reads `not run`.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests -t .
+```
+
+There are 29 tests:
+- Real fastVEP output (`tests/data/fastvep_benchmark_excerpt.vcf`, two records copied from fastVEP's ACMG benchmark, Apache-2.0).
+- A synthetic trio (`tests/fixtures.py`) covering:
+  - a de novo variant, a hemizygous X-linked variant, a homozygous variant, a compound heterozygote in trans and a single P allele in a recessive gene
+  - variants inherited from an unaffected parent, too common, failing FILTER, likely benign, or not carried by the proband
+  - an mtDNA variant and an SV
+- Command construction for both tools, with stand-in executables so the Exomiser job files and fastVEP streaming run end to end.
+- bcftools normalisation, when bcftools is installed.
+- HPO text files: labels before or after the ID, several IDs on a line, `HP_` IDs, and a line with no ID refused.
+
+## Status and what to check on the first real run
+
+- **fastVEP 0.6.2 has run for real in the container.** The case was a 507-variant GRCh38 singleton, with `/data` mounted read-only and part of the reference data. That part covered the FASTA, gene models, ClinVar, the ClinVar protein index, gnomAD constraint, ClinGen and RepeatMasker. Every call was VUS, as expected without gnomAD, REVEL, SpliceAI and PhyloP, and the report's warning banner said so. Build the full set with `vprio-data all` before real use.
+- **Exomiser 15.1.0 has not run with real data yet.** Its 37 GB data release was not downloaded on the development laptop. The job files mirror Exomiser's own examples (`pfeiffer-phenopacket.yml`, `pfeiffer-family.yml`, `output-options.yml`). Every flag vprio passes was checked against 15.1.0's `analyse --help`. On the first real case, check that `logs/exomiser.log` is clean.
+- **Exomiser and fastVEP variants are joined on chrom-pos-ref-alt after trimming shared bases.** `exomiser_variants_not_annotated` in the run statistics counts Exomiser variants with no fastVEP match. If it is large, the two tools represent some alleles differently.
+- **Thresholds are starting values.** Set them on your own solved cases.
+- **Clinical use:**
+  - Validate under the lab's quality system (CAP/CLIA or ISO 15189) before reporting.
+  - Pin the image by digest, not by tag.
+  - Keep `/data/MANIFEST.tsv` with the validation record. It names every data release the results depend on.
+
+This is a prioritisation aid for review by a clinical scientist, not a diagnostic report.
+
+## Third-party software
+
+The image bundles these, each under its own licence:
+
+| Software | Licence | Source |
+| --- | --- | --- |
+| Exomiser 15.1.0 command line | AGPL-3.0 | https://github.com/exomiser/Exomiser/tree/15.1.0 |
+| fastVEP v0.6.2 | Apache-2.0 (`/opt/fastvep/LICENSE.md` in the image) | https://github.com/Huang-lab/fastVEP/tree/v0.6.2 |
+| Eclipse Temurin 21 (Java runtime) | GPL-2.0 with Classpath Exception | https://adoptium.net |
+| Ubuntu 24.04 packages: bcftools, samtools, tabix, Python 3.12 | See `/usr/share/doc/<package>/copyright` in the image | https://packages.ubuntu.com |

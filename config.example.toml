@@ -1,0 +1,46 @@
+# vprio configuration. Copy to config.toml and edit. Relative paths are read from this file's directory.
+# `vprio check --config config.toml` tests every path and tool below before a run.
+
+[general]
+assembly = "GRCh38"  # or "GRCh37"
+bcftools = "bcftools"
+# Used to left-align indels, and passed to fastVEP (without it fastVEP makes no missense calls).
+reference_fasta = "/data/ref/Homo_sapiens.GRCh38.dna.primary_assembly.fa"
+
+[exomiser]
+# Phenotype-driven ranking. Runs only when the case has HPO terms.
+enabled = true
+java = "java"  # Exomiser 15 needs Java 21 or newer
+jar = "/opt/exomiser/exomiser-cli-15.1.1/exomiser-cli-15.1.1.jar"
+data_directory = "/data/exomiser"  # holds the releases, e.g. 2602_hg38/ and 2602_phenotype/
+data_version = "2602"
+phenotype_data_version = "2602"
+preset = "exome"  # "genome" adds non-coding variants (Genomiser) and needs remm_path
+remm_path = ""
+subcommand = "analyse"  # Exomiser 15.x; set to "" for 14.x and earlier
+java_opts = ["-Xmx12g"]
+
+[fastvep]
+# The ACMG classification of record (Richards 2015 + ClinGen SVI; PP5/BP6 off).
+enabled = true
+binary = "/opt/fastvep/fastvep"  # a pinned release, not an untagged build
+gff3 = "/data/fastvep/Homo_sapiens.GRCh38.115.gff3.gz"
+# A pre-built `fastvep cache --gff3 ... --fasta ... -o FILE`, so runs never write next to the GFF3.
+transcript_cache = "/data/fastvep/Homo_sapiens.GRCh38.115.fastvep.cache"
+sa_dir = "/data/fastvep/sa"  # the nine-source stack in fastVEP's docs/ACMG_SETUP.md
+acmg_config = ""  # optional TOML of thresholds and per-gene overrides
+functional_evidence = ""  # optional curator-approved PS3/BS3 rows (chrom, pos, ref, alt, criterion, strength, pmid, note)
+# Recommended: a missing annotation source does not fail fastVEP, it quietly turns calls into VUS.
+check_stack_script = "/opt/fastVEP/scripts/check_acmg_stack.py"
+keep_annotated_vcf = false  # also keep the whole annotated VCF (several GB for a genome)
+
+[prioritisation]
+top_n = 10  # Exomiser gene ranks that reach tier 3 on rank alone
+pheno_score_min = 0.6  # Exomiser gene phenotype score that counts as support
+max_af_dominant = 0.001  # gnomAD popmax for dominant and de novo calls
+max_af_recessive = 0.01  # gnomAD popmax for recessive, X-linked and mitochondrial calls
+vus_points_min = 3  # ACMG points for a VUS to count as pathogenic-leaning
+require_pass = true  # ignore records whose FILTER is not PASS
+gene_list_mode = "boost"  # "boost": a gene list is support; "filter": report listed genes only
+panel_min_confidence = 3  # PanelApp-style JSON lists keep genes at this confidence or above (3 = green)
+min_parent_depth = 10  # flag de novo calls when a parent's read depth is below this
