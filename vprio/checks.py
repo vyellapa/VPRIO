@@ -13,6 +13,7 @@ from .util import resolve_tool, tool_version
 
 def check(cfg: Config) -> int:
     rows: list[tuple[str, str, str]] = []
+    probe_report: list[str] = []
 
     def add(name: str, ok: bool | None, detail: str) -> None:
         rows.append((name, {True: "ok", False: "FAIL", None: "warn"}[ok], detail))
@@ -51,12 +52,21 @@ def check(cfg: Config) -> int:
             if cfg.reference_fasta:
                 cmd += ["--fasta", cfg.reference_fasta]
             proc = subprocess.run(cmd, capture_output=True, text=True)
-            last = (proc.stdout + proc.stderr).strip().splitlines()[-1:] or [""]
-            add("fastVEP annotation stack", proc.returncode == 0, last[0])
+            report = (proc.stdout + proc.stderr).strip().splitlines()
+            # The probe's verdict is "INCOMPLETE: N source(s) answered nothing: A, B" or "Complete: ...",
+            # followed by a pointer to its docs; show the verdict, because it names what is missing.
+            verdict = next((ln for ln in report if ln.startswith(("INCOMPLETE:", "Complete:"))), report[-1] if report else "")
+            add("fastVEP annotation stack", proc.returncode == 0, verdict)
+            if proc.returncode != 0:
+                probe_report = report
     else:
         add("fastVEP", None, "disabled: no ACMG classification")
 
     width = max(len(r[0]) for r in rows)
     for name, status, detail in rows:
         print(f"{status:<5} {name:<{width}}  {detail}")
+    if probe_report:
+        print("\nfastVEP's probe report (rebuild the MISSING sources with `vprio-data`, then check again):")
+        for line in probe_report:
+            print(f"  {line}")
     return 1 if any(r[1] == "FAIL" for r in rows) else 0

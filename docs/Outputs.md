@@ -43,9 +43,28 @@ written.
 | `inheritance_fit` | How the genotype fits, or why nothing fits, such as `none: AD: inherited from unaffected father` |
 | `disease` | Disease names for the gene |
 | `exomiser_rank`, `exomiser_pheno_score`, `exomiser_variant_score` | Exomiser's results, when HPO terms were given |
+| `exomiser_acmg_class`, `exomiser_acmg_evidence` | Exomiser's own ACMG call and criteria, for comparison only. fastVEP's call is the classification of record |
+| `exomiser_spliceai` | SpliceAI's maximum delta score from Exomiser's data (Illumina's precomputed SNV scores), when it has one |
 | `gene_lists` | The lists the gene is on |
 | `second_hit_flag` | `yes` for a single P/LP allele in a recessive gene with support |
 | `flags`, `reason` | Caveats (phase unknown, low parental depth) and why the finding got its tier |
+
+`prioritised_variants.tsv` carries the same three Exomiser columns.
+
+## SpliceAI for variants gnomAD has not seen
+
+fastVEP's SpliceAI and PhyloP databases are taken from gnomAD, so a variant gnomAD has never seen, such as a
+private or de novo one, has no score there, and fastVEP's splice PP3 cannot fire for it. Exomiser's data
+holds Illumina's precomputed SpliceAI score for every SNV in genes. When Exomiser ran, vprio builds a small
+SpliceAI database from Exomiser's scores for the SNVs Exomiser reports, and gives fastVEP the shared
+databases plus that one (`work/sa`). The shared data directory is not changed.
+
+This covers SNVs only (Exomiser has no SpliceAI scores for indels), only variants Exomiser reports, and only
+cases with HPO terms. Exomiser stores only scores above 0.1, so a variant it has no score for gets no splice
+BP4 from this route. `run_manifest.json` records how many SNVs were passed on
+(`fastvep_exomiser_spliceai_snvs`). For variants gnomAD also has, both databases answer: fastVEP keeps
+Exomiser's (the same Illumina score) and notes in `logs/fastvep.log` that some `spliceAI` lookups were
+answered by more than one database. That note is expected. Set `exomiser_spliceai = false` in `[fastvep]` to turn this off.
 
 ## Tiers
 

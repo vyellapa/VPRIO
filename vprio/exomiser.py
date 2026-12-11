@@ -53,6 +53,7 @@ class ExomiserRow:
     acmg_evidence: str
     disease_id: str
     disease_name: str
+    spliceai: float | None = None  # SpliceAI max delta score from Exomiser's data (ALL_PATH), when it has one
 
 
 def _features(ph: Phenotype) -> list[dict]:
@@ -193,6 +194,31 @@ def _f(value: str | None) -> float | None:
         return None
 
 
+def _path_score(all_path: str | None, source: str) -> float | None:
+    """One source's score from ALL_PATH, which Exomiser writes as 'REVEL=0.81,SPLICE_AI=0.45'."""
+    for item in (all_path or "").split(","):
+        name, sep, value = item.strip().partition("=")
+        if sep and name == source:
+            return _f(value)
+    return None
+
+
+def spliceai_scores(rows: list[ExomiserRow]) -> dict[Key, float]:
+    """SNVs Exomiser has a SpliceAI score for, keyed as fastVEP's lookups are.
+
+    Exomiser's SpliceAI comes from Illumina's precomputed SNV file, so it covers SNVs gnomAD has
+    never seen; fastVEP's SpliceAI database is distilled from gnomAD and does not. Only SNVs:
+    Exomiser's file has no indels, and an SNV's key is the same however a tool pads alleles.
+    """
+    out: dict[Key, float] = {}
+    for r in rows:
+        k = r.key
+        if r.spliceai is None or len(k[2]) != 1 or len(k[3]) != 1:
+            continue
+        out[k] = max(out.get(k, 0.0), r.spliceai)
+    return out
+
+
 def read_variants_tsv(path: Path) -> list[ExomiserRow]:
     """Rows of Exomiser's TSV_VARIANT output: one per variant per compatible mode of inheritance."""
     rows: list[ExomiserRow] = []
@@ -224,6 +250,7 @@ def read_variants_tsv(path: Path) -> list[ExomiserRow]:
                     acmg_evidence=r.get("EXOMISER_ACMG_EVIDENCE", "") or "",
                     disease_id=r.get("EXOMISER_ACMG_DISEASE_ID", "") or "",
                     disease_name=r.get("EXOMISER_ACMG_DISEASE_NAME", "") or "",
+                    spliceai=_path_score(r.get("ALL_PATH"), "SPLICE_AI"),
                 )
             )
     log.info("Exomiser: %d variant rows in %d genes", len(rows), len({r.gene for r in rows}))

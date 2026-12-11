@@ -6,7 +6,9 @@ annotated fixture, and a 'java' that checks Exomiser's arguments and writes the 
 
 from __future__ import annotations
 
+import contextlib
 import csv
+import io
 import json
 import os
 import shutil
@@ -159,8 +161,16 @@ class PipelineTests(unittest.TestCase):
             self.d / "fastvep",
             "import sys\n"
             "if '--version' in sys.argv: print('fastvep 0.0-test'); sys.exit(0)\n"
+            "import os, shutil\n"
             "args = sys.argv[1:]\n"
+            "if args[0] == 'sa-build':\n"
+            "    assert args[args.index('--source') + 1] == 'spliceai', args\n"
+            "    shutil.copy(args[args.index('-i') + 1], args[args.index('-o') + 1] + '.osa2'); sys.exit(0)\n"
             "assert args[0] == 'annotate' and '--acmg' in args and args[args.index('--proband') + 1] == 'PROBAND', args\n"
+            "sa = args[args.index('--sa-dir') + 1]\n"
+            "assert sorted(os.listdir(sa)) == ['clinvar.osa2', 'zz_exomiser_spliceai.osa2'], os.listdir(sa)\n"
+            "assert os.path.islink(os.path.join(sa, 'clinvar.osa2'))\n"
+            "assert 'SpliceAI=T|exomiser|0.31' in open(os.path.join(sa, 'zz_exomiser_spliceai.osa2')).read()\n"
             "sys.stderr.write('warning: --acmg is running on an incomplete reference stack: 4 of the 9 sources the classifier reads are not loaded: gnomAD allele frequencies (BA1, BS1, BS2, PM2).\\n')\n"
             f"sys.stdout.write(open({str(self.p['annotated'])!r}).read())\n",
         )
@@ -179,13 +189,16 @@ class PipelineTests(unittest.TestCase):
         )
         gff3 = self.d / "genes.gff3"
         gff3.write_text("##gff-version 3\n")
+        shared = self.d / "sa"
+        shared.mkdir()
+        (shared / "clinvar.osa2").write_text("shared")
         jar = self.d / "exomiser-cli-15.1.1.jar"
         jar.write_text("")
         config = self.d / "config.toml"
         config.write_text(
             f'[general]\nassembly = "GRCh38"\n\n'
             f'[exomiser]\nenabled = true\njava = "{fake_java}"\njar = "{jar}"\ndata_directory = "{self.d}"\ndata_version = "2602"\n\n'
-            f'[fastvep]\nenabled = true\nbinary = "{fake_fastvep}"\ngff3 = "{gff3}"\nsa_dir = "{self.d}"\n'
+            f'[fastvep]\nenabled = true\nbinary = "{fake_fastvep}"\ngff3 = "{gff3}"\nsa_dir = "{shared}"\n'
         )
         rc = main([
             "run", "--vcf", str(self.p["plain"]), "--out", str(self.out), "--no-normalise", "--config", str(config),
@@ -197,6 +210,12 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(manifest["stages"]["exomiser"].startswith("ran"))
         self.assertTrue(manifest["stages"]["fastvep"].startswith("ran"))
         self.assertEqual(manifest["tools"]["fastvep"], "fastvep 0.0-test")
+        # Exomiser's SpliceAI scores for its SNVs reached fastVEP; the shared directory is left as it was
+        self.assertEqual(manifest["stats"]["fastvep_exomiser_spliceai_snvs"], 2)
+        self.assertEqual(sorted(x.name for x in shared.iterdir()), ["clinvar.osa2"])
+        scn1a = next(r for r in read_annotated(self.out) if r["gene"] == "SCN1A")
+        self.assertEqual((scn1a["exomiser_acmg_class"], scn1a["exomiser_spliceai"]), ("LIKELY_PATHOGENIC", "0.31"))
+        self.assertEqual(scn1a["exomiser_acmg_evidence"], "PM2_Supporting")
         # fastVEP's warning about a stack with sources missing reaches the top of the report
         self.assertEqual(len(manifest["warnings"]), 1)
         self.assertIn("incomplete reference stack", manifest["warnings"][0])
@@ -244,6 +263,33 @@ class CheckCommandTests(unittest.TestCase):
             self.assertEqual(main(["check", "--config", str(cfg)]), 0 if shutil.which("bcftools") else 1)
             cfg.write_text("[fastvep]\nenabeld = true\n")
             self.assertEqual(main(["check", "--config", str(cfg)]), 2)  # typo in a key is an error
+
+    def test_check_names_missing_sources(self):
+        """An incomplete annotation stack is reported by name, with the probe's full report below the table."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            fastvep = executable(d / "fastvep", "print('fastvep 0.6.2')\n")
+            probe = d / "check_acmg_stack.py"
+            probe.write_text(
+                "import sys\n"
+                "print('REVEL     revel     MISSING')\n"
+                "print('INCOMPLETE: 2 source(s) answered nothing: REVEL, SpliceAI')\n"
+                "print('See docs/ACMG_SETUP.md for what each one unlocks.')\n"
+                "sys.exit(1)\n"
+            )
+            (d / "sa").mkdir()
+            (d / "genes.gff3").write_text("")
+            cfg = d / "c.toml"
+            cfg.write_text(
+                f'[fastvep]\nenabled = true\nbinary = "{fastvep}"\ngff3 = "{d / "genes.gff3"}"\n'
+                f'sa_dir = "{d / "sa"}"\ncheck_stack_script = "{probe}"\n'
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(main(["check", "--config", str(cfg)]), 1)
+            text = buf.getvalue()
+            self.assertRegex(text, r"FAIL\s+fastVEP annotation stack\s+INCOMPLETE: 2 source\(s\) answered nothing: REVEL, SpliceAI")
+            self.assertIn("  REVEL     revel     MISSING", text)
 
 
 if __name__ == "__main__":

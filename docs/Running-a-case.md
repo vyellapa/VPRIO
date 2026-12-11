@@ -4,7 +4,7 @@ Mount the reference data read-only at `/data`, and the folder holding the case's
 are written to the folder named by `--out`.
 
 ```bash
-docker run --rm -v /srv/vprio-data:/data:ro -v "$PWD":/case vyellapa/vprio:0.1.1 \
+docker run --rm -v /srv/vprio-data:/data:ro -v "$PWD":/case vyellapa/vprio:0.1.2 \
   vprio run --vcf /case/trio.vcf.gz --ped /case/family.ped --hpo-file /case/hpo.txt --out /case/results
 ```
 
@@ -62,11 +62,14 @@ Any of these forms:
 - one HGNC symbol or Ensembl gene ID (`ENSG…`) per line
 - a TSV or CSV with a header row. The gene column may be called `gene`, `gene_symbol`, `symbol`,
   `hgnc_symbol`, `gene symbol` or `entity_name`. An optional inheritance column may be called
-  `mode_of_inheritance`, `model_of_inheritance`, `inheritance` or `moi`
-- PanelApp-style JSON (`{"genes": [...]}`). Genes below green (confidence 3) are left out
+  `mode_of_inheritance`, `model_of_inheritance`, `inheritance` or `moi`. An optional confidence column may
+  be called `confidence_level`, `confidence` or `gel_status` (PanelApp's TSV export), with numbers or the
+  words green, amber and red
+- PanelApp-style JSON (`{"genes": [...]}`)
 
-A table is used whole. Amber and red genes in a PanelApp table export are not dropped, so remove them first,
-or use PanelApp's JSON.
+Genes below green (confidence 3, `panel_min_confidence`) are left out, in JSON lists and in tables with a
+confidence column. A gene with a blank confidence is kept. A table without a confidence column is used
+whole.
 
 ## Examples
 
@@ -83,7 +86,7 @@ vprio run --vcf /case/trio.vcf.gz --ped /case/family.ped --gene-list epilepsy=/c
   --gene-list-mode filter --out /case/results
 ```
 
-In the image, each command runs as `docker run ... vyellapa/vprio:0.1.1 vprio run ...`.
+In the image, each command runs as `docker run ... vyellapa/vprio:0.1.2 vprio run ...`.
 
 ## Singletons and trios
 

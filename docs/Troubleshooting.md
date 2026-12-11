@@ -14,10 +14,30 @@ not store it in the image:
 
 ```bash
 docker run --rm -v /path/root-ca.pem:/certs/root-ca.pem:ro -e VPRIO_EXTRA_CA=/certs/root-ca.pem \
-  -v /srv/vprio-data:/data vyellapa/vprio:0.1.1 vprio-data all
+  -v /srv/vprio-data:/data vyellapa/vprio:0.1.2 vprio-data all
 ```
 
 When building the image, pass it as a build secret: `docker build --secret id=extra_ca,src=root-ca.pem .`
+
+### The `clingen` component fails with `curl: (35)`, an empty reply or HTTP 500
+
+ClinGen's export server has outages while the rest of its site works. Try later, or open
+https://search.clinicalgenome.org/kb/gene-validity, download the CSV, and build from it:
+
+```bash
+docker run --rm -v /srv/vprio-data:/data -v "$PWD":/in:ro -e CLINGEN_CSV=/in/Clingen-Gene-Disease-Summary.csv \
+  vyellapa/vprio:0.1.2 vprio-data clingen
+```
+
+### `vprio check` says `FAIL fastVEP annotation stack`
+
+The line names the sources that answered nothing, and fastVEP's whole probe report follows the table. Build
+those components with `vprio-data`, then check again.
+
+### `fastvep.log` says some `spliceAI` lookups were answered by more than one database
+
+Expected when Exomiser ran: vprio adds Exomiser's SpliceAI scores beside the shared databases, and for
+variants gnomAD also has, fastVEP keeps Exomiser's. See Outputs.
 
 ### A download stops partway, or fails a checksum
 

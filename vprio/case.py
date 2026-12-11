@@ -210,7 +210,19 @@ def resolve_case(
 
 _SYMBOL_COLUMNS = ("gene", "gene_symbol", "symbol", "hgnc_symbol", "gene symbol", "entity_name", "entity name")
 _MOI_COLUMNS = ("mode_of_inheritance", "inheritance", "moi", "model_of_inheritance", "mode of inheritance")
-_CONFIDENCE_COLUMNS = ("confidence_level", "confidence")
+_CONFIDENCE_COLUMNS = ("confidence_level", "confidence", "gel_status")
+_CONFIDENCE_WORDS = {"green": 3, "amber": 2, "red": 1}
+
+
+def _confidence(value: str | None) -> int | None:
+    """PanelApp's confidence as a number: 3 or 4 green, 2 amber, 1 red, 0 none; words are read too."""
+    v = (value or "").strip().lower()
+    if v.isdigit():
+        return int(v)
+    for word, level in _CONFIDENCE_WORDS.items():
+        if word in v.split():
+            return level
+    return None  # blank or unreadable: the gene is kept
 
 
 @dataclass
@@ -239,8 +251,9 @@ def load_gene_list(spec: str, min_confidence: int = 3) -> GeneList:
     """A gene list from 'PATH' or 'NAME=PATH'.
 
     Accepts one symbol (or Ensembl gene ID) per line, a TSV/CSV with a gene-symbol column,
-    or a PanelApp-style JSON ({"genes": [{"entity_name", "confidence_level", "mode_of_inheritance"}]}),
-    where genes below min_confidence (3 = green) are left out.
+    or a PanelApp-style JSON ({"genes": [{"entity_name", "confidence_level", "mode_of_inheritance"}]}).
+    Genes below min_confidence (3 = green) are left out, in a JSON list or in a table with a
+    confidence column (confidence_level, confidence or PanelApp's GEL_Status; numbers or green/amber/red).
     """
     name, sep, path = spec.partition("=")
     if not sep:
@@ -254,7 +267,7 @@ def load_gene_list(spec: str, min_confidence: int = 3) -> GeneList:
     if text.lstrip().startswith(("{", "[")):
         _load_json_list(gl, json.loads(text), min_confidence)
     else:
-        _load_table_list(gl, text)
+        _load_table_list(gl, text, min_confidence)
     if not gl.genes and not gl.gene_ids:
         raise PipelineError(f"gene list {p} contains no genes")
     log.info("gene list %s: %d genes", gl.name, len(gl.genes) + len(gl.gene_ids))
@@ -280,7 +293,7 @@ def _load_json_list(gl: GeneList, data: object, min_confidence: int) -> None:
             gl.add(symbol, it.get("mode_of_inheritance"))
 
 
-def _load_table_list(gl: GeneList, text: str) -> None:
+def _load_table_list(gl: GeneList, text: str, min_confidence: int) -> None:
     lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     if not lines:
         return
@@ -298,6 +311,16 @@ def _load_table_list(gl: GeneList, text: str) -> None:
                 gl.add(r[0])
         return
     moi_col = next((header.index(c) for c in _MOI_COLUMNS if c in header), None)
+    conf_col = next((header.index(c) for c in _CONFIDENCE_COLUMNS if c in header), None)
+    dropped = 0
     for r in rows[1:]:
-        if len(r) > sym_col:
-            gl.add(r[sym_col], r[moi_col] if moi_col is not None and len(r) > moi_col else None)
+        if len(r) <= sym_col:
+            continue
+        if conf_col is not None and len(r) > conf_col:
+            conf = _confidence(r[conf_col])
+            if conf is not None and conf < min_confidence:
+                dropped += 1
+                continue
+        gl.add(r[sym_col], r[moi_col] if moi_col is not None and len(r) > moi_col else None)
+    if dropped:
+        log.info("gene list %s: %d genes below confidence %d left out", gl.name, dropped, min_confidence)

@@ -20,6 +20,8 @@
 #   all              = reference exomiser fastvep check
 #
 # Each component skips what is already built, so a stopped run is resumed by running it again.
+# When several are named, a component that fails is reported and the others still run; the exit
+# status is non-zero if any failed.
 # The steps follow fastVEP's docs/ACMG_SETUP.md and Exomiser's installation guide. Every source and
 # what it was built from is appended to DATA/MANIFEST.tsv.
 #
@@ -28,6 +30,7 @@
 #   PAD=50  JOBS=4  CHROMS="1 ... 22 X Y"  REGIONS=<a BED to use instead of the padded exons>
 #   CLINVAR_VCF_URL=<a dated weekly ClinVar VCF, to pin ClinVar>  KEEP_SOURCES=1 to keep downloads
 #   CLINVAR_VCF=<a local NCBI ClinVar VCF you already keep, used instead of downloading>
+#   CLINGEN_CSV=<ClinGen's gene-validity CSV export, saved from the website, used instead of downloading>
 set -euo pipefail
 
 DATA=${VPRIO_DATA:-/data}
@@ -35,12 +38,12 @@ COMPONENTS=()
 while [[ $# -gt 0 ]]; do
   case $1 in
     --data-dir) DATA=$2; shift 2 ;;
-    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "vprio-data: unknown option $1" >&2; exit 2 ;;
     *) COMPONENTS+=("$1"); shift ;;
   esac
 done
-[[ ${#COMPONENTS[@]} -gt 0 ]] || { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[[ ${#COMPONENTS[@]} -gt 0 ]] || { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 ENSEMBL_RELEASE=${ENSEMBL_RELEASE:-115}
 EXOMISER_DATA_VERSION=${EXOMISER_DATA_VERSION:-2512}
@@ -180,15 +183,26 @@ gnomad_genes() {
 
 clingen() {
   built "$SA/omim" && { log "clingen (omim key) is built"; return; }
-  local csv=$SRC/clingen_gene_validity.csv tsv=$SRC/clingen_gdv.tsv n
-  curl -fL --retry 5 --retry-delay 15 -o "$csv" https://search.clinicalgenome.org/kb/gene-validity/download
+  local url=https://search.clinicalgenome.org/kb/gene-validity/download
+  local csv=$SRC/clingen_gene_validity.csv tsv=$SRC/clingen_gdv.tsv source n
+  if [[ -n ${CLINGEN_CSV:-} ]]; then
+    # An export saved from the website: read in place, never copied or deleted.
+    [[ -s $CLINGEN_CSV ]] || die "CLINGEN_CSV=$CLINGEN_CSV is not a readable file (mount it into the container)"
+    csv=$CLINGEN_CSV; source=$CLINGEN_CSV
+  else
+    source=$url
+    rm -f "$csv.part"
+    curl -fL --retry 5 --retry-delay 15 --retry-all-errors -o "$csv.part" "$url" \
+      || die "ClinGen's export could not be downloaded ($url). Its server has outages: try later, or save the CSV from https://search.clinicalgenome.org/kb/gene-validity (Download) and pass it as CLINGEN_CSV=<file>"
+    mv "$csv.part" "$csv"
+  fi
   python3 "$SA_SCRIPTS/clingen_gdv_to_oga.py" "$csv" "$tsv"
   n=$(grep -vc '^#' "$tsv" || true)
   # About 3,000 curated genes are expected: a short file means a truncated export, which nothing else would show.
   (( n > 1000 )) || die "the ClinGen export converted to only $n rows; download it again"
   "$FASTVEP" sa-build --source omim -i "$tsv" -o "$SA/omim" --assembly GRCh38
-  record clingen omim "https://search.clinicalgenome.org/kb/gene-validity/download" "$n rows md5=$(md5sum "$csv" | awk '{print $1}')"
-  tidy "$csv" "$tsv"
+  record clingen omim "$source" "$n rows md5=$(md5sum "$csv" | awk '{print $1}')"
+  if [[ -n ${CLINGEN_CSV:-} ]]; then tidy "$tsv"; else tidy "$csv" "$tsv"; fi
 }
 
 repeatmasker() {
@@ -261,12 +275,35 @@ check() {
   python3 "$FASTVEP_HOME/scripts/check_acmg_stack.py" --gff3 "$GFF3" --fasta "$FASTA" --sa-dir "$SA" --fastvep "$FASTVEP"
 }
 
+FASTVEP_GROUP=(clinvar clinvar_protein gnomad_genes clingen repeatmasker revel gnomad)
+STEPS=()
 for c in "${COMPONENTS[@]}"; do
   case $c in
-    all) reference; exomiser; clinvar; clinvar_protein; gnomad_genes; clingen; repeatmasker; revel; gnomad; check ;;
-    fastvep) clinvar; clinvar_protein; gnomad_genes; clingen; repeatmasker; revel; gnomad ;;
-    reference|exomiser|clinvar|clinvar_protein|gnomad_genes|clingen|repeatmasker|revel|gnomad|check) "$c" ;;
+    all) STEPS+=(reference exomiser "${FASTVEP_GROUP[@]}" check) ;;
+    fastvep) STEPS+=("${FASTVEP_GROUP[@]}") ;;
+    reference|exomiser|clinvar|clinvar_protein|gnomad_genes|clingen|repeatmasker|revel|gnomad|check) STEPS+=("$c") ;;
     *) die "unknown component '$c' (see vprio-data --help)" ;;
   esac
 done
+
+if [[ ${#STEPS[@]} -eq 1 ]]; then
+  "${STEPS[0]}"
+  log "done; sources and versions are listed in $MANIFEST"
+  exit 0
+fi
+
+# Several components: each runs as its own process, so one that fails (a server outage, say) is
+# reported and the rest still run. set -e does not apply inside a function called from `if`.
+FAILED=()
+for c in "${STEPS[@]}"; do
+  log "== $c"
+  if ! VPRIO_DATA=$DATA bash "$0" --data-dir "$DATA" "$c"; then
+    log "$c FAILED; going on with the rest"
+    FAILED+=("$c")
+  fi
+done
+if [[ ${#FAILED[@]} -gt 0 ]]; then
+  log "finished with failures: ${FAILED[*]}. Run 'vprio-data ${FAILED[*]}' again once the cause is fixed"
+  exit 1
+fi
 log "done; sources and versions are listed in $MANIFEST"

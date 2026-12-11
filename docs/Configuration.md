@@ -43,6 +43,7 @@ folder.
 | `functional_evidence` | | Optional curator-approved PS3/BS3 rows |
 | `check_stack_script` | | fastVEP's `check_acmg_stack.py`, run before each case. It stops the run if a source is missing (set in the image) |
 | `keep_annotated_vcf` | `false` | Also keep fastVEP's whole annotated VCF |
+| `exomiser_spliceai` | `true` | Give fastVEP Exomiser's SpliceAI scores for the SNVs Exomiser reports (see Outputs) |
 
 ## [prioritisation]
 
@@ -55,7 +56,7 @@ folder.
 | `vus_points_min` | `3` | ACMG points for a VUS to count as pathogenic-leaning |
 | `require_pass` | `true` | Ignore records whose FILTER is not PASS |
 | `gene_list_mode` | `boost` | `boost` or `filter` |
-| `panel_min_confidence` | `3` | PanelApp confidence kept from JSON gene lists (3 = green) |
+| `panel_min_confidence` | `3` | Lowest PanelApp confidence kept from gene lists (3 = green), in JSON lists and in tables with a confidence column |
 | `min_parent_depth` | `10` | Parental read depth below which a de novo call is flagged |
 
 These are starting values. Set them on your own solved cases. `--top-n`, `--pheno-score-min` and

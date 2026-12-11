@@ -12,6 +12,7 @@ It is published for linux/amd64 and linux/arm64.
 
 | Version | Digest |
 | --- | --- |
+| 0.1.2 | `sha256:cb3d847053f1b5e378884cd4521f0352b1492d4311007f64144feb89fa0d6c76` |
 | 0.1.1 | `sha256:3ca722c6869b129e9b597ad7b5d8b393608c7d5206f5d8d645299320f62274fc` |
 | 0.1.0 | `sha256:982feed12f6c6cd390eb10f63eb5d47b181e6a5eb5b2ffdbc2881134b390a5aa` |
 
@@ -20,8 +21,8 @@ For clinical work, pull by digest: a tag can be moved, a digest cannot.
 ## Docker
 
 ```bash
-docker pull vyellapa/vprio@sha256:3ca722c6869b129e9b597ad7b5d8b393608c7d5206f5d8d645299320f62274fc
-docker run --rm vyellapa/vprio:0.1.1 vprio --version
+docker pull vyellapa/vprio@sha256:cb3d847053f1b5e378884cd4521f0352b1492d4311007f64144feb89fa0d6c76
+docker run --rm vyellapa/vprio:0.1.2 vprio --version
 ```
 
 On Linux, add `--user "$(id -u):$(id -g)"` to `docker run`, so that the files written to `/data` and to the
@@ -29,11 +30,11 @@ results folder belong to you.
 
 ## Apptainer or Singularity (HPC clusters)
 
-Most clusters run Apptainer rather than Docker. The same image should work there, but this route has not
-been tested yet.
+Most clusters run Apptainer rather than Docker. The same image works there: `vprio-data` and `vprio check`
+have run under Apptainer on an HPC cluster.
 
 ```bash
-apptainer pull vprio.sif docker://vyellapa/vprio@sha256:3ca722c6869b129e9b597ad7b5d8b393608c7d5206f5d8d645299320f62274fc
+apptainer pull vprio.sif docker://vyellapa/vprio@sha256:cb3d847053f1b5e378884cd4521f0352b1492d4311007f64144feb89fa0d6c76
 apptainer run --bind /path/to/vprio-data:/data vprio.sif vprio check
 apptainer run --bind /path/to/vprio-data:/data,"$PWD":/case vprio.sif \
   vprio run --vcf /case/sample.vcf.gz --hpo-file /case/hpo.txt --out /case/results

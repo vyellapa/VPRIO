@@ -12,9 +12,9 @@ from vprio import yamlish
 from vprio.acmg import criterion_points, normalise_class, total_points
 from vprio.case import Phenotype, load_gene_list, load_hpo, load_ped, resolve_case
 from vprio.config import ExomiserConfig, FastVepConfig
-from vprio.exomiser import build_command, output_options, phenopacket, read_variants_tsv
+from vprio.exomiser import build_command, output_options, phenopacket, read_variants_tsv, spliceai_scores
 from vprio.fastvep import build_command as fastvep_command
-from vprio.fastvep import read_annotated_vcf
+from vprio.fastvep import answered_twice, read_annotated_vcf, write_spliceai_vcf
 from vprio.inheritance import mois_from_text, norm_moi, phase_of, transmission, zygosity
 from vprio.util import PipelineError
 from vprio.vcf import Genotype, chrom_norm, minimal_key, parse_genotype, vep_alleles
@@ -181,6 +181,19 @@ class InputTests(unittest.TestCase):
         t = load_gene_list(str(tsv))
         self.assertTrue(t.contains("SCN1A") and t.contains("XYZ", {"ENSG00000131697"}))
 
+    def test_gene_list_table_confidence(self):
+        """A table's confidence column is honoured as a JSON list's is: numbers, or PanelApp's colours."""
+        tsv = Path(self.tmp.name) / "panelapp.tsv"
+        tsv.write_text(
+            "Entity Name\tGEL_Status\tModel_Of_Inheritance\n"
+            "NPHP4\t3\tBIALLELIC\nPKD1\t2\tMONOALLELIC\nOTC\t4\tX-LINKED\nABC1\t1\t\nNEW1\t\t\n"
+        )
+        self.assertEqual(load_gene_list(str(tsv)).genes, {"NPHP4", "OTC", "NEW1"})  # a blank confidence is kept
+        self.assertEqual(load_gene_list(str(tsv), min_confidence=2).genes, {"NPHP4", "PKD1", "OTC", "NEW1"})
+        words = Path(self.tmp.name) / "words.csv"
+        words.write_text("gene,confidence\nNPHP4,Green\nPKD1,Amber\nABC1,red\n")
+        self.assertEqual(load_gene_list(str(words)).genes, {"NPHP4"})
+
 
 class ExomiserTests(unittest.TestCase):
     def test_yaml_writer(self):
@@ -224,6 +237,37 @@ class ExomiserTests(unittest.TestCase):
         self.assertEqual(len(rows), 6)
         self.assertEqual(rows[0].key, ("2", 165991200, "C", "T"))  # CONTIG chr2 normalised
         self.assertEqual((rows[0].gene, rows[0].moi, rows[0].gene_pheno, rows[0].contributing), ("SCN1A", "AD", 0.92, True))
+        self.assertEqual(rows[0].spliceai, 0.31)
+        self.assertIsNone(rows[1].spliceai)
+
+    def test_spliceai_for_fastvep(self):
+        """Exomiser's SpliceAI scores, SNVs only, written as fastVEP's gnomAD extractor writes them."""
+        with tempfile.TemporaryDirectory() as d:
+            rows = read_variants_tsv(write_fixtures(Path(d))["exomiser"])
+            scores = spliceai_scores(rows)
+            self.assertEqual(scores, {("2", 165991200, "C", "T"): 0.31, ("1", 5890000, "A", "G"): 0.12})  # not the CT>C deletion
+            vcf = Path(d) / "s.vcf"
+            self.assertEqual(write_spliceai_vcf(scores, vcf), 2)
+            body = [ln for ln in vcf.read_text().splitlines() if not ln.startswith("#")]
+        self.assertEqual(
+            body,
+            [
+                "chr1\t5890000\t.\tA\tG\t.\t.\tSpliceAI=G|exomiser|0.12|0.12|0.12|0.12|0|0|0|0",
+                "chr2\t165991200\t.\tC\tT\t.\t.\tSpliceAI=T|exomiser|0.31|0.31|0.31|0.31|0|0|0|0",
+            ],
+        )
+
+    def test_spliceai_answered_twice(self):
+        """fastVEP 0.6.2's own wording, with the key spelt `spliceAI`."""
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "fastvep.log"
+            log.write_text(
+                "warning: 1 allele lookup(s) were answered by more than one database under the key `spliceAI` "
+                "(the first, by position, at 7:117531119).\n"
+            )
+            self.assertTrue(answered_twice(log, "spliceai"))
+            self.assertFalse(answered_twice(log, "gnomad"))
+            self.assertFalse(answered_twice(Path(d) / "missing.log", "spliceai"))
 
     def test_fastvep_command(self):
         cfg = FastVepConfig(enabled=True, binary="fastvep", gff3="g.gff3", sa_dir="sa")

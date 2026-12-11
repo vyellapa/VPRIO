@@ -26,13 +26,13 @@ same output as a networked one. Exomiser has not yet been tested offline.
 
 ```bash
 # 1. Build the reference data, once per machine. Resumable: run it again after a stop.
-docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.1 vprio-data all
+docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.2 vprio-data all
 
 # 2. Check that every tool and data source answers
-docker run --rm -v /srv/vprio-data:/data:ro vyellapa/vprio:0.1.1 vprio check
+docker run --rm -v /srv/vprio-data:/data:ro vyellapa/vprio:0.1.2 vprio check
 
 # 3. Run a case: the VCF, PED and HPO file are in the current folder
-docker run --rm -v /srv/vprio-data:/data:ro -v "$PWD":/case vyellapa/vprio:0.1.1 \
+docker run --rm -v /srv/vprio-data:/data:ro -v "$PWD":/case vyellapa/vprio:0.1.2 \
   vprio run --vcf /case/trio.vcf.gz --ped /case/family.ped --hpo-file /case/hpo.txt --out /case/results
 ```
 
@@ -40,7 +40,7 @@ Then import `results/annotated_variants.tsv` into your interpretation tool, or o
 
 ## Status
 
-vprio is at version 0.1.1 and has not been validated on solved cases.
+vprio is at version 0.1.2 and has not been validated on solved cases.
 
 - **Tested:** 29 automated tests, covering real fastVEP output and a synthetic trio. vprio has also run end
   to end in the container on a real GRCh38 singleton, with fastVEP and part of its reference data.

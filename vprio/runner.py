@@ -136,8 +136,14 @@ def _run(args, cfg: Config, out: Path, work: Path, logs: Path, stages: dict[str,
         tools["fastvep"] = tool_version([binary, "--version"])
         if cfg.fastvep.check_stack_script:
             check_stack(cfg, binary, logs)
+        sa_dir = None
+        if cfg.fastvep.exomiser_spliceai and rows and cfg.fastvep.sa_dir:
+            scores = exomiser.spliceai_scores(rows)
+            sa_dir = fastvep.case_sa_dir(binary, Path(cfg.fastvep.sa_dir), scores, work, logs)
+            stats["exomiser_spliceai_snvs"] = len(scores) if sa_dir else 0
         cmd = fastvep.build_command(
-            cfg.fastvep, vcf=analysis_vcf, fasta=cfg.reference_fasta, proband=case.proband, mother=case.mother, father=case.father
+            cfg.fastvep, vcf=analysis_vcf, fasta=cfg.reference_fasta, proband=case.proband, mother=case.mother, father=case.father,
+            sa_dir=sa_dir,
         )
         cmd[0] = binary
         tee = work / "fastvep.annotated.vcf.gz" if cfg.fastvep.keep_annotated_vcf else None
@@ -146,6 +152,11 @@ def _run(args, cfg: Config, out: Path, work: Path, logs: Path, stages: dict[str,
         for w in fastvep.log_warnings(logs / "fastvep.log"):
             log.warning("%s", w)
             warnings.append(w)
+        if sa_dir is not None and fastvep.answered_twice(logs / "fastvep.log", "spliceai"):
+            log.info(
+                "fastVEP's note that some `spliceAI` lookups were answered by more than one database is expected: for variants gnomAD "
+                "also has, Exomiser's score (the same Illumina score) was used in place of gnomAD's copy"
+            )
     else:
         stages["fastvep"] = "skipped"
 

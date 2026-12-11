@@ -35,6 +35,9 @@ COLUMNS = [
     "exomiser_gene_score",
     "exomiser_pheno_score",
     "exomiser_variant_score",
+    "exomiser_acmg_class",
+    "exomiser_acmg_evidence",
+    "exomiser_spliceai",
     "gene_lists",
     "disease",
     "flags",
@@ -59,6 +62,16 @@ def _gt(fv: FindingVariant, sample: str | None) -> str:
         return ""
     g = fv.variant.genotypes.get(sample)
     return g.display() if g else ""
+
+
+def _exomiser_cols(fv: FindingVariant) -> dict[str, str]:
+    """Exomiser's own ACMG call, for comparison only: fastVEP's is the classification of record."""
+    e = fv.exomiser
+    return {
+        "exomiser_acmg_class": e.acmg_class if e else "",
+        "exomiser_acmg_evidence": e.acmg_evidence if e else "",
+        "exomiser_spliceai": _num(e.spliceai if e else None),
+    }
 
 
 def _row(f: Finding, fv: FindingVariant, case: Case) -> dict[str, str]:
@@ -87,6 +100,7 @@ def _row(f: Finding, fv: FindingVariant, case: Case) -> dict[str, str]:
         "exomiser_gene_score": _num(f.exomiser_gene_score),
         "exomiser_pheno_score": _num(f.pheno_score),
         "exomiser_variant_score": _num(fv.exomiser.variant_score if fv.exomiser else None),
+        **_exomiser_cols(fv),
         "gene_lists": ",".join(f.gene_lists),
         "disease": f.disease,
         "flags": "; ".join(f.flags),
@@ -136,6 +150,9 @@ ANNOTATED_COLUMNS = [
     "exomiser_rank",
     "exomiser_pheno_score",
     "exomiser_variant_score",
+    "exomiser_acmg_class",
+    "exomiser_acmg_evidence",
+    "exomiser_spliceai",
     "gene_lists",
     "second_hit_flag",
     "flags",
@@ -192,6 +209,7 @@ def write_annotated_tsv(result: Result, case: Case, path: Path) -> None:
                     "exomiser_rank": _num(r.exomiser_rank),
                     "exomiser_pheno_score": _num(r.pheno_score),
                     "exomiser_variant_score": _num(fv.exomiser.variant_score if fv.exomiser else None),
+                    **_exomiser_cols(fv),
                     "gene_lists": ",".join(r.gene_lists),
                     "second_hit_flag": "yes" if r.second_hit else "",
                     "flags": "; ".join(f.flags) if f is not None else "",
@@ -244,6 +262,8 @@ def write_json(result: Result, case: Case, path: Path, meta: dict) -> None:
                 "moi": fv.exomiser.moi,
                 "variant_score": fv.exomiser.variant_score,
                 "acmg_qa_only": fv.exomiser.acmg_class,
+                "acmg_evidence_qa_only": fv.exomiser.acmg_evidence,
+                "spliceai": fv.exomiser.spliceai,
             },
         }
 

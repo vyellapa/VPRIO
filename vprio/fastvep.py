@@ -19,7 +19,7 @@ from typing import Callable, Iterable, Iterator
 
 from .acmg import CLASS_RANK, normalise_class, total_points
 from .inheritance import mois_from_text
-from .util import PipelineError, log
+from .util import PipelineError, log, run_cmd
 from .vcf import Genotype, Key, decode, iter_records, minimal_key, parse_header, split_entries, vep_alleles
 
 # gnomAD populations used for the popmax frequency: the bottlenecked ones (ASJ, FIN), and the
@@ -73,7 +73,9 @@ class GeneInfo:
     loeuf: float | None = None
 
 
-def build_command(cfg, *, vcf: Path, fasta: str, proband: str, mother: str | None, father: str | None) -> list[str]:
+def build_command(
+    cfg, *, vcf: Path, fasta: str, proband: str, mother: str | None, father: str | None, sa_dir: Path | None = None
+) -> list[str]:
     cmd = [cfg.binary, "annotate", "-i", str(vcf), "-o", "-", "--output-format", "vcf"]
     if cfg.transcript_cache:
         # A named cache takes precedence and the GFF3 is not read, so fastVEP asks for --gff3 to be left out.
@@ -86,8 +88,8 @@ def build_command(cfg, *, vcf: Path, fasta: str, proband: str, mother: str | Non
         raise PipelineError("[fastvep] set gff3 or transcript_cache in the config")
     if fasta:
         cmd += ["--fasta", fasta]
-    if cfg.sa_dir:
-        cmd += ["--sa-dir", str(cfg.sa_dir)]
+    if sa_dir is not None or cfg.sa_dir:
+        cmd += ["--sa-dir", str(sa_dir if sa_dir is not None else cfg.sa_dir)]
     else:
         log.warning("[fastvep] sa_dir is not set: without the reference stack nearly every call is VUS")
     cmd += ["--acmg", "--hgvs", "--pick-allele-gene", "--no-progress"]
@@ -102,6 +104,64 @@ def build_command(cfg, *, vcf: Path, fasta: str, proband: str, mother: str | Non
         if father:
             cmd += ["--father", father]
     return cmd
+
+
+# The per-case SpliceAI database is named to sort after every database in the shared directory:
+# when two databases answer the same allele under one key, fastVEP keeps the one whose path sorts last.
+CASE_SPLICEAI = "zz_exomiser_spliceai"
+_CHROM_ORDER = {c: i for i, c in enumerate([*map(str, range(1, 23)), "X", "Y"])}
+
+
+def write_spliceai_vcf(scores: dict[Key, float], path: Path) -> int:
+    """Scores in Illumina's SpliceAI VCF layout, as fastVEP's own gnomAD extractor writes them.
+
+    Only the maximum delta score is known, so it goes into all four DS fields and the positions are 0:
+    every ACMG reader of SpliceAI in fastVEP (PVS1's splice branch, PP3, BP4, BP7) reads only the maximum.
+    """
+    keys = sorted((k for k in scores if k[0] in _CHROM_ORDER), key=lambda k: (_CHROM_ORDER[k[0]], k[1], k[2], k[3]))
+    with open(path, "w") as fh:
+        fh.write("##fileformat=VCFv4.2\n")
+        fh.write(
+            '##INFO=<ID=SpliceAI,Number=.,Type=String,Description="SpliceAI max delta score from Exomiser\'s data '
+            "(Illumina's precomputed SNV scores). Format: ALLELE|SYMBOL|DS_AG|DS_AL|DS_DG|DS_DL|DP_AG|DP_AL|DP_DG|DP_DL\">\n"
+        )
+        fh.write("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+        for k in keys:
+            ds = f"{scores[k]:.4g}"
+            fh.write(f"chr{k[0]}\t{k[1]}\t.\t{k[2]}\t{k[3]}\t.\t.\tSpliceAI={k[3]}|exomiser|{ds}|{ds}|{ds}|{ds}|0|0|0|0\n")
+    return len(keys)
+
+
+def case_sa_dir(binary: str, shared: Path, scores: dict[Key, float], workdir: Path, logdir: Path) -> Path | None:
+    """The shared databases plus one built from Exomiser's SpliceAI scores, as a per-case --sa-dir.
+
+    fastVEP reads one flat directory, so the shared databases are linked in, never copied; the
+    shared directory itself is left untouched (case runs may mount it read-only). Returns None
+    when there is nothing to add.
+    """
+    if not scores:
+        return None
+    sa = workdir / "sa"
+    if sa.exists():
+        for entry in sa.iterdir():
+            if entry.is_symlink() or entry.is_file():
+                entry.unlink()
+    sa.mkdir(parents=True, exist_ok=True)
+    for entry in sorted(shared.iterdir()):
+        if entry.is_file():
+            (sa / entry.name).symlink_to(entry.resolve())
+    vcf = workdir / "exomiser_spliceai.vcf"
+    n = write_spliceai_vcf(scores, vcf)
+    if n == 0:
+        return None
+    run_cmd(
+        [binary, "sa-build", "--source", "spliceai", "-i", str(vcf), "-o", str(sa / CASE_SPLICEAI), "--assembly", "GRCh38"],
+        logdir / "fastvep_sa_build_spliceai.log",
+    )
+    if not any(sa.glob(CASE_SPLICEAI + ".osa*")):
+        raise PipelineError(f"fastvep sa-build wrote no {CASE_SPLICEAI}.osa2 in {sa}")
+    log.info("fastVEP reads Exomiser's SpliceAI scores for %d SNVs (%s)", n, sa)
+    return sa
 
 
 _STACK_WARNING = "incomplete reference stack"
@@ -123,6 +183,18 @@ def log_warnings(path: Path) -> list[str]:
             text = line.split(":", 1)[1].strip() if line.lower().startswith("warning:") else line.strip()
             out.append(f"fastVEP: {text}")
     return out
+
+
+def answered_twice(path: Path, source: str) -> bool:
+    """Whether fastVEP reported allele lookups answered by more than one database under `source`.
+
+    The key's case varies by builder (fastVEP 0.6.2 reports SpliceAI as `spliceAI`), so it is compared without case.
+    """
+    try:
+        text = path.read_text(errors="replace").lower()
+    except OSError:
+        return False
+    return f"under the key `{source.lower()}`" in text
 
 
 def stream(cmd: list[str], logdir: Path, tee: Path | None = None) -> Iterator[str]:

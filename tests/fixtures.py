@@ -175,6 +175,14 @@ EXOMISER_ROWS = [
 ]
 
 
+# ALL_PATH as Exomiser writes it. The NPHP4 frameshift's SpliceAI score is there to show indels are not passed on.
+EXOMISER_PATH = {
+    ("SCN1A", 165991200): "REVEL=0.912,MVP=0.8,SPLICE_AI=0.31",
+    ("NPHP4", 5875102): "SPLICE_AI=0.5",
+    ("NPHP4", 5890000): "REVEL=0.4,SPLICE_AI=0.12",
+}
+
+
 def _exomiser_tsv() -> str:
     lines = ["\t".join(EXOMISER_COLUMNS)]
     for rank, gene, moi, pheno, comb, vs, contig, start, ref, alt, fc, acmg, disease in EXOMISER_ROWS:
@@ -187,6 +195,7 @@ def _exomiser_tsv() -> str:
                 "CONTIG": contig, "START": str(start), "END": str(start + len(ref) - 1), "REF": ref, "ALT": alt,
                 "FUNCTIONAL_CLASS": fc, "HGVS": f"{gene}:ENST_{gene}.1:c.100{ref[0]}>{alt[0]}",
                 "EXOMISER_ACMG_CLASSIFICATION": acmg, "EXOMISER_ACMG_DISEASE_NAME": disease,
+                "EXOMISER_ACMG_EVIDENCE": "PM2_Supporting" if acmg else "", "ALL_PATH": EXOMISER_PATH.get((gene, start), ""),
             }
         )
         lines.append("\t".join(row[c] for c in EXOMISER_COLUMNS))

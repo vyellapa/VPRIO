@@ -37,6 +37,9 @@ class FastVepConfig:
     functional_evidence: str = ""  # curator-approved PS3/BS3 rows
     check_stack_script: str = ""  # fastVEP's scripts/check_acmg_stack.py, run before each case
     keep_annotated_vcf: bool = False  # also write the whole annotated VCF (large for a genome)
+    # Give fastVEP Exomiser's SpliceAI scores (Illumina's, all SNVs) for the variants Exomiser reports:
+    # the shared SpliceAI database comes from gnomAD and has nothing for variants gnomAD has not seen.
+    exomiser_spliceai: bool = True
 
 
 @dataclass

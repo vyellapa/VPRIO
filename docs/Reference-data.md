@@ -6,8 +6,8 @@ source, and what it was built from, is appended to `/data/MANIFEST.tsv`. Keep th
 validation record.
 
 ```bash
-docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.1 vprio-data all
-docker run --rm vyellapa/vprio:0.1.1 vprio-data --help
+docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.2 vprio-data all
+docker run --rm vyellapa/vprio:0.1.2 vprio-data --help
 ```
 
 ## Components
@@ -29,6 +29,13 @@ Two names build groups of components:
 - `fastvep` builds `clinvar clinvar_protein gnomad_genes clingen repeatmasker revel gnomad`.
 - `all` builds `reference exomiser fastvep check`.
 
+When several components are named, one that fails (a server outage, say) is reported and the rest still
+run. The last line names the ones that failed, and the exit status is non-zero. Run `vprio-data` again with
+just those names once the cause is fixed.
+
+The SpliceAI and PhyloP databases come from gnomAD, so they have nothing for variants gnomAD has not seen.
+For SNVs that Exomiser reports, vprio fills that gap from Exomiser's data at run time (see Outputs).
+
 Without the `gnomad` and `revel` components, fastVEP still classifies, but most calls come out VUS, and the
 report opens with a warning banner.
 
@@ -42,6 +49,7 @@ Set these as environment variables, with `docker run -e NAME=value`:
 | Variable | Effect |
 | --- | --- |
 | `CLINVAR_VCF` | Build ClinVar from an NCBI ClinVar VCF you already keep, instead of downloading it. The file must carry NCBI's `AF_EXAC` field, and is checked against its `.md5` when one sits beside it |
+| `CLINGEN_CSV` | Build ClinGen gene-disease validity from a CSV export saved from search.clinicalgenome.org/kb/gene-validity, instead of downloading it. Use this when ClinGen's download server is down |
 | `CLINVAR_VCF_URL` | Download a dated weekly ClinVar file instead of the current one, to pin ClinVar |
 | `REGIONS` | A BED file to fetch gnomAD for, instead of exons ± 50 bp. A smaller set is faster, but positions outside it read as absent from gnomAD |
 | `PAD` | Padding around exons for the gnomAD fetch (default 50) |
@@ -58,7 +66,7 @@ For example, to build ClinVar from a dated file you already keep:
 ```bash
 docker run --rm -v /srv/vprio-data:/data -v /path/to/refs:/refs:ro \
   -e CLINVAR_VCF=/refs/clinvar_20261129.vcf.gz \
-  vyellapa/vprio:0.1.1 vprio-data clinvar
+  vyellapa/vprio:0.1.2 vprio-data clinvar
 ```
 
 ## Refreshing ClinVar
@@ -67,7 +75,7 @@ ClinVar changes weekly. To refresh it, delete the two built ClinVar files, then 
 
 ```bash
 rm /srv/vprio-data/fastvep/sa/clinvar.osa2 /srv/vprio-data/fastvep/sa/clinvar_protein.oga
-docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.1 vprio-data clinvar clinvar_protein check
+docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.2 vprio-data clinvar clinvar_protein check
 ```
 
 For clinical work, treat each refresh as a change: re-run your validation cases before using it.
