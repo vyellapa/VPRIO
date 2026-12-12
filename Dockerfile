@@ -77,7 +77,7 @@ ARG FASTVEP_VERSION
 ARG EXOMISER_VERSION
 LABEL org.opencontainers.image.title="vprio" \
       org.opencontainers.image.description="Rare-disease variant prioritisation: Exomiser phenotype ranking, fastVEP ACMG classification, gene lists. Code and tools only; no data." \
-      org.opencontainers.image.version="0.1.2" \
+      org.opencontainers.image.version="0.1.3" \
       vprio.fastvep.version="${FASTVEP_VERSION}" \
       vprio.exomiser.version="${EXOMISER_VERSION}" \
       vprio.exomiser.data_version="2512"

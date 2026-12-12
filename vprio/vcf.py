@@ -21,6 +21,28 @@ def chrom_norm(chrom: str) -> str:
     return "MT" if c.upper() in ("M", "MT") else c
 
 
+def match_contigs(vcf_contigs: list[str], ref_contigs: list[str]) -> tuple[dict[str, str], list[str]]:
+    """How to rename the VCF's contigs to the reference's, and which VCF contigs the reference lacks.
+
+    'chr1' becomes '1' (or the reverse) and 'M', 'chrM' or 'MT' becomes the reference's mitochondrion.
+    """
+    ref = set(ref_contigs)
+    by_norm: dict[str, list[str]] = {}
+    for r in ref_contigs:
+        by_norm.setdefault(chrom_norm(r), []).append(r)
+    rename: dict[str, str] = {}
+    dropped: list[str] = []
+    for v in vcf_contigs:
+        if v in ref:
+            continue
+        hits = by_norm.get(chrom_norm(v), [])
+        if len(hits) == 1:
+            rename[v] = hits[0]
+        else:
+            dropped.append(v)
+    return rename, dropped
+
+
 def minimal_key(chrom: str, pos: int, ref: str, alt: str) -> Key:
     """A join key that survives differences in how tools pad alleles.
 
@@ -49,6 +71,17 @@ class VcfHeader:
     @property
     def samples(self) -> list[str]:
         return self.columns[9:]
+
+    @property
+    def contigs(self) -> list[str]:
+        """Contig names from the ##contig lines, in header order."""
+        out = []
+        for m in self.meta:
+            if m.startswith("##contig=<"):
+                idm = _ID_RE.search(m)
+                if idm:
+                    out.append(idm.group(1))
+        return out
 
     def format_fields(self, info_id: str) -> list[str] | None:
         """Field names an INFO description declares as 'Format: A|B|C' (CSQ, FV_*, SpliceAI)."""

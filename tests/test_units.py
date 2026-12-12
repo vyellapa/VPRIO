@@ -17,7 +17,7 @@ from vprio.fastvep import build_command as fastvep_command
 from vprio.fastvep import answered_twice, read_annotated_vcf, write_spliceai_vcf
 from vprio.inheritance import mois_from_text, norm_moi, phase_of, transmission, zygosity
 from vprio.util import PipelineError
-from vprio.vcf import Genotype, chrom_norm, minimal_key, parse_genotype, vep_alleles
+from vprio.vcf import Genotype, chrom_norm, match_contigs, minimal_key, parse_genotype, vep_alleles
 
 DATA = Path(__file__).parent / "data"
 
@@ -67,6 +67,19 @@ class VcfTests(unittest.TestCase):
         self.assertEqual(v.clinvar, "Pathogenic/Likely pathogenic (criteria provided, multiple submitters, no conflicts)")
         self.assertEqual(info["RERE"].mois, {"AD"})
         self.assertAlmostEqual(info["RERE"].pli, 0.9988)
+
+
+    def test_match_contigs(self):
+        ens = ["1", "2", "X", "Y", "MT", "KI270728.1"]
+        # A DRAGEN-style VCF against the Ensembl reference: chr dropped, chrM to MT, decoys left out.
+        rename, dropped = match_contigs(["chr1", "chr2", "chrX", "chrM", "chrUn_KI270302v1", "chrEBV"], ens)
+        self.assertEqual(rename, {"chr1": "1", "chr2": "2", "chrX": "X", "chrM": "MT"})
+        self.assertEqual(dropped, ["chrUn_KI270302v1", "chrEBV"])
+        rename, dropped = match_contigs(["1", "M"], ens)  # only the mitochondrion differs
+        self.assertEqual((rename, dropped), ({"M": "MT"}, []))
+        self.assertEqual(match_contigs(["1", "MT"], ens), ({}, []))
+        rename, _ = match_contigs(["1", "MT"], ["chr1", "chrM"])  # and the other way round
+        self.assertEqual(rename, {"1": "chr1", "MT": "chrM"})
 
 
 class AcmgTests(unittest.TestCase):

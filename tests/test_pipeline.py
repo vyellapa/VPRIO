@@ -20,6 +20,7 @@ from pathlib import Path
 
 from tests.fixtures import write_fixtures
 from vprio.cli import main
+from vprio.util import PipelineError
 
 # The container image points VPRIO_CONFIG at its real config; these tests choose their own.
 os.environ.pop("VPRIO_CONFIG", None)
@@ -251,6 +252,49 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual({r[7] for r in body}, {"."})
         self.assertEqual(minimal_key("1", 5875102, "CT", "CTT"), ("1", 5875102, "C", "CT"))
         self.assertTrue(Path(str(out) + ".tbi").exists())
+
+
+    @unittest.skipUnless(shutil.which("bcftools"), "bcftools not installed")
+    def test_normalise_renames_contigs(self):
+        """A VCF that says chr1 and chrM against a reference that says 1 and MT, plus a decoy contig."""
+        from vprio.case import resolve_case
+        from vprio.config import Config
+        from vprio.runner import normalise
+        from vprio.util import open_text
+        from vprio.vcf import parse_header
+
+        seq1, seqm = "ACGT" * 25, "GATC" * 25
+        fasta = self.d / "ref.fa"
+        fasta.write_text(f">1\n{seq1}\n>MT\n{seqm}\n")
+        Path(str(fasta) + ".fai").write_text(f"1\t100\t3\t100\t101\nMT\t100\t{3 + 101 + 4}\t100\t101\n")
+        vcf = self.d / "chr.vcf"
+        rows = [("chr1", 10, seq1[9], "T"), ("chrM", 73, seqm[72], "A" if seqm[72] != "A" else "C"), ("chrUn_decoy", 5, "A", "G")]
+        vcf.write_text(
+            "##fileformat=VCFv4.2\n"
+            "##contig=<ID=chr1,length=100>\n##contig=<ID=chrM,length=100>\n##contig=<ID=chrUn_decoy,length=50>\n"
+            '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n'
+            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\n"
+            + "".join(f"{c}\t{p}\t.\t{r}\t{a}\t50\tPASS\t.\tGT\t0/1\n" for c, p, r, a in rows)
+        )
+        with open_text(vcf) as fh:
+            header = parse_header(fh)
+        cfg = Config()
+        cfg.reference_fasta = str(fasta)
+        work, logs = self.d / "work", self.d / "logs"
+        work.mkdir()
+        info: dict = {}
+        out = normalise(cfg, vcf, resolve_case(["S1"], None), None, work, logs, {}, header.contigs, info)
+        with open_text(out) as fh:
+            body = [ln.split("\t")[:2] for ln in fh if not ln.startswith("#")]
+        self.assertEqual(body, [["1", "10"], ["MT", "73"]])
+        self.assertEqual(info["contigs_renamed"], {"chr1": "1", "chrM": "MT"})
+        self.assertEqual(info["contigs_dropped"], ["chrUn_decoy"])
+
+        # Without ##contig lines bcftools cannot select samples: say so, and how to add them.
+        bare = self.d / "bare.vcf"
+        bare.write_text("".join(ln for ln in vcf.read_text().splitlines(keepends=True) if not ln.startswith("##contig")))
+        with self.assertRaisesRegex(PipelineError, "no ##contig header lines"):
+            normalise(cfg, bare, resolve_case(["S1"], None), None, work, logs, {}, [], {})
 
 
 class CheckCommandTests(unittest.TestCase):

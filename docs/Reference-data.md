@@ -6,8 +6,8 @@ source, and what it was built from, is appended to `/data/MANIFEST.tsv`. Keep th
 validation record.
 
 ```bash
-docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.2 vprio-data all
-docker run --rm vyellapa/vprio:0.1.2 vprio-data --help
+docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.3 vprio-data all
+docker run --rm vyellapa/vprio:0.1.3 vprio-data --help
 ```
 
 ## Components
@@ -66,7 +66,7 @@ For example, to build ClinVar from a dated file you already keep:
 ```bash
 docker run --rm -v /srv/vprio-data:/data -v /path/to/refs:/refs:ro \
   -e CLINVAR_VCF=/refs/clinvar_20261129.vcf.gz \
-  vyellapa/vprio:0.1.2 vprio-data clinvar
+  vyellapa/vprio:0.1.3 vprio-data clinvar
 ```
 
 ## Refreshing ClinVar
@@ -75,7 +75,7 @@ ClinVar changes weekly. To refresh it, delete the two built ClinVar files, then 
 
 ```bash
 rm /srv/vprio-data/fastvep/sa/clinvar.osa2 /srv/vprio-data/fastvep/sa/clinvar_protein.oga
-docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.2 vprio-data clinvar clinvar_protein check
+docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.3 vprio-data clinvar clinvar_protein check
 ```
 
 For clinical work, treat each refresh as a change: re-run your validation cases before using it.

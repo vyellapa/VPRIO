@@ -49,21 +49,22 @@ Published for linux/amd64 and linux/arm64. Clinical runs should pin a digest
 
 | Version | Digest | Changes |
 | --- | --- | --- |
+| 0.1.3 | `sha256:e880123194c23a820eba8cf81ae19b6a8c4759888edef53739df08299755a2ac` | contigs renamed to the reference's before normalising (`M`/`chrM` to `MT`, `chr1` to `1`), so DRAGEN-style VCFs no longer stop bcftools; records on contigs the reference lacks are left out with a warning; a clear error for a VCF without `##contig` lines |
 | 0.1.2 | `sha256:cb3d847053f1b5e378884cd4521f0352b1492d4311007f64144feb89fa0d6c76` | fastVEP gets Exomiser's SpliceAI scores for SNVs gnomAD has not seen; Exomiser's ACMG call and SpliceAI score as columns; gene-list tables honour a confidence column; `vprio-data` goes on past a failed component; `CLINGEN_CSV`; `vprio check` names the missing sources |
 | 0.1.1 | `sha256:3ca722c6869b129e9b597ad7b5d8b393608c7d5206f5d8d645299320f62274fc` | `annotated_variants.tsv`; HPO text files read every ID on a line; `CLINVAR_VCF` for a local ClinVar file; fastVEP transcript cache, so `/data` can be read-only; a warning banner when fastVEP's data is incomplete |
 | 0.1.0 | `sha256:982feed12f6c6cd390eb10f63eb5d47b181e6a5eb5b2ffdbc2881134b390a5aa` | First release |
 
 ```bash
-docker pull vyellapa/vprio:0.1.2
+docker pull vyellapa/vprio:0.1.3
 
 # 1. Build the reference data, once per machine. Resumable: run it again after a stop.
-docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.2 vprio-data all
+docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.3 vprio-data all
 
 # 2. Check that every tool and data source answers.
-docker run --rm -v /srv/vprio-data:/data:ro vyellapa/vprio:0.1.2 vprio check
+docker run --rm -v /srv/vprio-data:/data:ro vyellapa/vprio:0.1.3 vprio check
 
 # 3. Run a case: inputs in the current folder, results written beside them.
-docker run --rm -v /srv/vprio-data:/data:ro -v "$PWD":/case vyellapa/vprio:0.1.2 \
+docker run --rm -v /srv/vprio-data:/data:ro -v "$PWD":/case vyellapa/vprio:0.1.3 \
   vprio run --vcf /case/trio.vcf.gz --ped /case/family.ped --hpo-file /case/hpo.txt \
   --gene-list /case/panel.tsv --out /case/results
 ```
@@ -84,7 +85,7 @@ version is recorded in `/data/MANIFEST.tsv`:
   - `CLINVAR_VCF=/refs/clinvar_20261129.vcf.gz` builds ClinVar from your dated NCBI file instead of downloading. The file is still checked for NCBI's `AF_EXAC` field.
   - `REGIONS=/refs/mane_cds_splice_pad20.bed` limits the gnomAD fetch to your regions. It is faster, but positions outside the regions read as absent from gnomAD.
   - A VEP cache is not a substitute for the `gnomad` step: fastVEP's frequency criteria need allele numbers, homozygote counts and filters, and the cache holds frequencies only.
-- **HPC clusters (Apptainer/Singularity):** pull the same image with `apptainer pull vprio.sif docker://vyellapa/vprio:0.1.2`. Then `apptainer run --bind /path/vprio-data:/data,"$PWD":/case vprio.sif vprio run --vcf /case/...`. Use `run`, not `exec`, so the image's entrypoint applies `VPRIO_EXTRA_CA`.
+- **HPC clusters (Apptainer/Singularity):** pull the same image with `apptainer pull vprio.sif docker://vyellapa/vprio:0.1.3`. Then `apptainer run --bind /path/vprio-data:/data,"$PWD":/case vprio.sif vprio run --vcf /case/...`. Use `run`, not `exec`, so the image's entrypoint applies `VPRIO_EXTRA_CA`.
 - **Linux file ownership:** add `--user "$(id -u):$(id -g)"` so `/data` and the results belong to you.
 - **Memory:** Exomiser is given 12 GB (`java_opts`), so allow Docker at least that.
 - **Pinned versions:** Exomiser 15.1.0 with data 2512, fastVEP v0.6.2, Ensembl 115 and gnomAD v4.1. ClinVar is whatever is current when you build; set `CLINVAR_VCF_URL` to a dated weekly file to pin it.
@@ -165,14 +166,14 @@ Without fastVEP, candidates come from Exomiser alone and every class reads `not 
 python3 -m unittest discover -s tests -t .
 ```
 
-There are 33 tests:
+There are 35 tests:
 - Real fastVEP output (`tests/data/fastvep_benchmark_excerpt.vcf`, two records copied from fastVEP's ACMG benchmark, Apache-2.0).
 - A synthetic trio (`tests/fixtures.py`) covering:
   - a de novo variant, a hemizygous X-linked variant, a homozygous variant, a compound heterozygote in trans and a single P allele in a recessive gene
   - variants inherited from an unaffected parent, too common, failing FILTER, likely benign, or not carried by the proband
   - an mtDNA variant and an SV
 - Command construction for both tools, with stand-in executables so the Exomiser job files and fastVEP streaming run end to end.
-- bcftools normalisation, when bcftools is installed.
+- bcftools normalisation, when bcftools is installed, including a VCF that names contigs `chr1` and `chrM` against a reference that says `1` and `MT`, with a decoy contig left out.
 - HPO text files: labels before or after the ID, several IDs on a line, `HP_` IDs, and a line with no ID refused.
 - Exomiser's SpliceAI scores reaching fastVEP: SNVs only, written in SpliceAI's layout, in a per-case directory that leaves the shared one untouched.
 - Gene-list tables with a confidence column (numbers or PanelApp's colours).
@@ -182,6 +183,7 @@ There are 33 tests:
 
 - **fastVEP 0.6.2 has run for real in the container.** The case was a 507-variant GRCh38 singleton, with `/data` mounted read-only and part of the reference data. That part covered the FASTA, gene models, ClinVar, the ClinVar protein index, gnomAD constraint, ClinGen and RepeatMasker. Every call was VUS, as expected without gnomAD, REVEL, SpliceAI and PhyloP, and the report's warning banner said so. Build the full set with `vprio-data all` before real use.
 - **Exomiser's SpliceAI scores reach fastVEP's classification (0.1.2).** This was tested in the container with fastVEP 0.6.2 on a synthetic intron +5 SNV in CFTR. With an Exomiser SpliceAI score of 0.62, fastVEP's splice PP3 fired. With the pass-through off it did not. When a gnomAD-style database also scored the variant (0.05), Exomiser's score was used, and without the pass-through the low score gave BP4.
+- **DRAGEN-style contig names are handled (0.1.3).** A whole-genome VCF that names the mitochondrion `M` stopped 0.1.2's normalisation against the Ensembl reference (`MT`) on a real cluster run. 0.1.3 renames the contigs first. It was tested in the container, on both architectures, with a synthetic VCF using `chr1`…`chrM` and two decoy contigs: the records came out as `1`…`MT`, and the decoys were left out with a warning.
 - **Exomiser 15.1.0 has not run with real data yet.** Its 37 GB data release was not downloaded on the development laptop. The job files mirror Exomiser's own examples (`pfeiffer-phenopacket.yml`, `pfeiffer-family.yml`, `output-options.yml`). Every flag vprio passes was checked against 15.1.0's `analyse --help`. On the first real case, check that `logs/exomiser.log` is clean.
 - **Exomiser and fastVEP variants are joined on chrom-pos-ref-alt after trimming shared bases.** `exomiser_variants_not_annotated` in the run statistics counts Exomiser variants with no fastVEP match. If it is large, the two tools represent some alleles differently.
 - **Thresholds are starting values.** Set them on your own solved cases.

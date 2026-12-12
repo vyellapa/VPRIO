@@ -17,7 +17,7 @@ from .exomiser import ExomiserRow
 from .fastvep import AnnotatedVariant, GeneAnnot, GeneInfo
 from .prioritise import Settings, is_qualifying, prioritise
 from .util import PipelineError, log, open_text, resolve_tool, run_cmd, run_pipeline, setup_logging, sha256_file, tool_version
-from .vcf import Genotype, Key, iter_records, minimal_key, parse_header
+from .vcf import Genotype, Key, iter_records, match_contigs, minimal_key, parse_header
 
 
 def run(args, cfg: Config) -> int:
@@ -94,7 +94,11 @@ def _run(args, cfg: Config, out: Path, work: Path, logs: Path, stages: dict[str,
     analysis_vcf = vcf
     if (run_exomiser or run_fastvep) and not args.no_normalise:
         t0 = time.time()
-        analysis_vcf = normalise(cfg, vcf, case, Path(args.regions) if args.regions else None, work, logs, tools)
+        contig_info: dict = {}
+        analysis_vcf = normalise(
+            cfg, vcf, case, Path(args.regions) if args.regions else None, work, logs, tools, header.contigs, contig_info
+        )
+        manifest["inputs"]["contigs"] = contig_info
         stages["normalise"] = f"done ({time.time() - t0:.0f}s)"
     else:
         stages["normalise"] = "skipped"
@@ -223,11 +227,39 @@ def _run(args, cfg: Config, out: Path, work: Path, logs: Path, stages: dict[str,
 SV_INFO_KEPT = ("END", "SVTYPE", "SVLEN", "CIPOS", "CIEND", "IMPRECISE")
 
 
-def normalise(cfg: Config, vcf: Path, case: Case, regions: Path | None, work: Path, logs: Path, tools: dict[str, str]) -> Path:
-    """The family's samples, earlier annotations removed, multi-allelic records split, indels left-aligned.
+def reference_contigs(fasta: str) -> list[tuple[str, int]] | None:
+    """(name, length) of every sequence in the reference, from its .fai; None if there is no index."""
+    fai = Path(fasta + ".fai")
+    if not fai.is_file():
+        return None
+    out = []
+    with open(fai) as fh:
+        for line in fh:
+            f = line.split("\t")
+            if len(f) >= 2:
+                out.append((f[0], int(f[1])))
+    return out
+
+
+def normalise(
+    cfg: Config,
+    vcf: Path,
+    case: Case,
+    regions: Path | None,
+    work: Path,
+    logs: Path,
+    tools: dict[str, str],
+    contigs: list[str] | None = None,
+    info: dict | None = None,
+) -> Path:
+    """The family's samples, earlier annotations removed, contigs named as in the reference,
+    multi-allelic records split, indels left-aligned.
 
     Earlier annotations go because an input already run through VEP or another tool carries its own
-    CSQ, and fastVEP's output must hold only fastVEP's.
+    CSQ, and fastVEP's output must hold only fastVEP's. Contigs are renamed because the VCF may say
+    'chr1' or 'M' where the reference says '1' or 'MT', and bcftools stops at the first record it
+    cannot find in the reference; records on contigs the reference lacks (decoys, alt haplotypes
+    named differently) are left out with a warning.
     """
     bcftools = resolve_tool(cfg.bcftools)
     if bcftools is None:
@@ -238,16 +270,49 @@ def normalise(cfg: Config, vcf: Path, case: Case, regions: Path | None, work: Pa
     if regions is not None:
         view += ["--targets-file", str(regions)]
     view.append(str(vcf))
-    strip = [bcftools, "annotate", "--remove", "^" + ",".join(f"INFO/{k}" for k in SV_INFO_KEPT), "--output-type", "u", "-"]
+    strip = [bcftools, "annotate", "--remove", "^" + ",".join(f"INFO/{k}" for k in SV_INFO_KEPT), "--output-type", "u"]
+    steps = [view, strip]
+    ref = reference_contigs(cfg.reference_fasta) if cfg.reference_fasta else None
+    if cfg.reference_fasta and ref is None:
+        log.warning("no .fai index next to %s: contig names are not checked against the reference", cfg.reference_fasta)
+    if ref and contigs is not None and not contigs:
+        raise PipelineError(
+            f"{vcf} has no ##contig header lines, which bcftools needs to select samples: add them with "
+            f"`bcftools reheader --fai <reference>.fai`, using the reference the VCF was called against"
+        )
+    if ref and contigs:
+        rename, dropped = match_contigs(contigs, [name for name, _ in ref])
+        if rename:
+            rename_file = work / "contig_rename.tsv"
+            rename_file.write_text("".join(f"{a}\t{b}\n" for a, b in rename.items()))
+            strip += ["--rename-chrs", str(rename_file)]
+            log.info("contigs renamed to match the reference: %s", _some(f"{a}->{b}" for a, b in rename.items()))
+        if dropped:
+            log.warning(
+                "%d contig(s) in the VCF are not in the reference, and any records on them are left out: %s",
+                len(dropped), _some(dropped),
+            )
+        targets = work / "reference_contigs.tsv"
+        targets.write_text("".join(f"{name}\t1\t{length}\n" for name, length in ref))
+        steps.append([bcftools, "view", "--targets-file", str(targets), "--output-type", "u", "-"])
+        if info is not None:
+            info["contigs_renamed"] = rename
+            info["contigs_dropped"] = dropped
+    strip.append("-")
     norm = [bcftools, "norm", "--multiallelics", "-any", "--output-type", "z", "--output", str(out)]
     if cfg.reference_fasta:
         norm += ["--fasta-ref", cfg.reference_fasta, "--check-ref", "w"]
     else:
         log.warning("no reference_fasta in the config: multi-allelic records are split but indels are not left-aligned")
     norm.append("-")
-    run_pipeline([view, strip, norm], logs / "normalise.log")
+    run_pipeline([*steps, norm], logs / "normalise.log")
     run_cmd([bcftools, "index", "--tbi", str(out)], logs / "normalise_index.log")
     return out
+
+
+def _some(items, n: int = 8) -> str:
+    items = list(items)
+    return ", ".join(items[:n]) + (f" and {len(items) - n} more" if len(items) > n else "")
 
 
 def check_stack(cfg: Config, binary: str, logs: Path) -> None:

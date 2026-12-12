@@ -14,7 +14,7 @@ not store it in the image:
 
 ```bash
 docker run --rm -v /path/root-ca.pem:/certs/root-ca.pem:ro -e VPRIO_EXTRA_CA=/certs/root-ca.pem \
-  -v /srv/vprio-data:/data vyellapa/vprio:0.1.2 vprio-data all
+  -v /srv/vprio-data:/data vyellapa/vprio:0.1.3 vprio-data all
 ```
 
 When building the image, pass it as a build secret: `docker build --secret id=extra_ca,src=root-ca.pem .`
@@ -26,7 +26,7 @@ https://search.clinicalgenome.org/kb/gene-validity, download the CSV, and build 
 
 ```bash
 docker run --rm -v /srv/vprio-data:/data -v "$PWD":/in:ro -e CLINGEN_CSV=/in/Clingen-Gene-Disease-Summary.csv \
-  vyellapa/vprio:0.1.2 vprio-data clingen
+  vyellapa/vprio:0.1.3 vprio-data clingen
 ```
 
 ### `vprio check` says `FAIL fastVEP annotation stack`
@@ -50,6 +50,20 @@ the file.
 Docker Desktop's virtual disk is full, even when the computer has free space. Raise its limit under
 Settings, Resources, or remove images you no longer need. The `exomiser` component needs about 75 GB free
 while it unzips.
+
+### `The sequence "M" was not found`, or `faidx_fetch_seq failed`, while normalising
+
+vprio 0.1.2 and earlier gave bcftools the VCF's contig names unchanged, so a VCF that says `M` or `chrM`
+(or `chr1`) against the Ensembl reference, which says `MT` (and `1`), stopped at the first such record.
+From 0.1.3 vprio renames the VCF's contigs to the reference's before normalising, logs the renaming, and
+records it under `inputs.contigs` in `run_manifest.json`. Records on contigs the reference does not have,
+such as decoys (`chrUn_…`, `chrEBV`) or differently named alt contigs, are left out with a warning that
+names them.
+
+### `has no ##contig header lines`
+
+bcftools cannot select samples from a VCF whose header lacks `##contig` lines. Add them with
+`bcftools reheader --fai <reference>.fai`, using the reference the VCF was called against.
 
 ### `nothing to prioritise`
 

@@ -29,7 +29,7 @@ written.
 | `priority` | Row order |
 | `tier`, `rank` | Tier 1–3 and the finding's rank; empty below tier 3. Both variants of a compound heterozygote share a rank |
 | `gene` | Gene symbol |
-| `chrom`, `pos`, `ref`, `alt` | As in the analysed, normalised VCF. Join on these |
+| `chrom`, `pos`, `ref`, `alt` | As in the analysed, normalised VCF. Join on these. Contigs carry the reference's names (`1`, `X`, `MT` for the Ensembl reference), whatever the input VCF called them |
 | `transcript`, `mane_select` | The transcript fastVEP classified on (MANE Select first, then canonical), and its MANE Select entry |
 | `hgvsc`, `hgvsp`, `consequence`, `impact` | VEP-style annotation from fastVEP |
 | `zygosity` | `het`, `hom`, `hemi` or `mito` |

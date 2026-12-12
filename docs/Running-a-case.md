@@ -4,7 +4,7 @@ Mount the reference data read-only at `/data`, and the folder holding the case's
 are written to the folder named by `--out`.
 
 ```bash
-docker run --rm -v /srv/vprio-data:/data:ro -v "$PWD":/case vyellapa/vprio:0.1.2 \
+docker run --rm -v /srv/vprio-data:/data:ro -v "$PWD":/case vyellapa/vprio:0.1.3 \
   vprio run --vcf /case/trio.vcf.gz --ped /case/family.ped --hpo-file /case/hpo.txt --out /case/results
 ```
 
@@ -40,8 +40,9 @@ classification, the inheritance checks and any gene lists decide the tiers.
 
 Before the tools run, vprio normalises the VCF with bcftools. It keeps the case's samples and the records
 where they carry an ALT allele, and removes earlier INFO annotations (a VEP `CSQ`, say) apart from the SV
-fields. It then splits multi-allelic records and, when the config names a reference FASTA, left-aligns
-indels.
+fields. When the config names a reference FASTA, it renames the VCF's contigs to the reference's (`chr1`
+to `1`, `M` or `chrM` to `MT` for the Ensembl reference) and leaves out records on contigs the reference
+does not have, such as decoys, with a warning. It then splits multi-allelic records and left-aligns indels.
 
 ### HPO text file
 
@@ -86,7 +87,7 @@ vprio run --vcf /case/trio.vcf.gz --ped /case/family.ped --gene-list epilepsy=/c
   --gene-list-mode filter --out /case/results
 ```
 
-In the image, each command runs as `docker run ... vyellapa/vprio:0.1.2 vprio run ...`.
+In the image, each command runs as `docker run ... vyellapa/vprio:0.1.3 vprio run ...`.
 
 ## Singletons and trios
 
