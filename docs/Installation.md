@@ -12,6 +12,7 @@ It is published for linux/amd64 and linux/arm64.
 
 | Version | Digest |
 | --- | --- |
+| 0.1.4 | `sha256:6446334ceb98f169c94df8fe83728f112dc56cb18646c8de9492f599e7ff1de8` |
 | 0.1.3 | `sha256:e880123194c23a820eba8cf81ae19b6a8c4759888edef53739df08299755a2ac` |
 | 0.1.2 | `sha256:cb3d847053f1b5e378884cd4521f0352b1492d4311007f64144feb89fa0d6c76` |
 | 0.1.1 | `sha256:3ca722c6869b129e9b597ad7b5d8b393608c7d5206f5d8d645299320f62274fc` |
@@ -22,8 +23,8 @@ For clinical work, pull by digest: a tag can be moved, a digest cannot.
 ## Docker
 
 ```bash
-docker pull vyellapa/vprio@sha256:e880123194c23a820eba8cf81ae19b6a8c4759888edef53739df08299755a2ac
-docker run --rm vyellapa/vprio:0.1.3 vprio --version
+docker pull vyellapa/vprio@sha256:6446334ceb98f169c94df8fe83728f112dc56cb18646c8de9492f599e7ff1de8
+docker run --rm vyellapa/vprio:0.1.4 vprio --version
 ```
 
 On Linux, add `--user "$(id -u):$(id -g)"` to `docker run`, so that the files written to `/data` and to the
@@ -35,7 +36,7 @@ Most clusters run Apptainer rather than Docker. The same image works there: `vpr
 have run under Apptainer on an HPC cluster.
 
 ```bash
-apptainer pull vprio.sif docker://vyellapa/vprio@sha256:e880123194c23a820eba8cf81ae19b6a8c4759888edef53739df08299755a2ac
+apptainer pull vprio.sif docker://vyellapa/vprio@sha256:6446334ceb98f169c94df8fe83728f112dc56cb18646c8de9492f599e7ff1de8
 apptainer run --bind /path/to/vprio-data:/data vprio.sif vprio check
 apptainer run --bind /path/to/vprio-data:/data,"$PWD":/case vprio.sif \
   vprio run --vcf /case/sample.vcf.gz --hpo-file /case/hpo.txt --out /case/results

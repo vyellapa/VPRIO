@@ -44,3 +44,4 @@ require_pass = true  # ignore records whose FILTER is not PASS
 gene_list_mode = "boost"  # "boost": a gene list is support; "filter": report listed genes only
 panel_min_confidence = 3  # PanelApp-style JSON lists keep genes at this confidence or above (3 = green)
 min_parent_depth = 10  # flag de novo calls when a parent's read depth is below this
+clinvar_benign_stars_min = 2  # hold a P/LP call at tier 3 when ClinVar calls it benign with this many review stars (0: off)

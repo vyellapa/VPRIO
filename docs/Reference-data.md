@@ -6,8 +6,8 @@ source, and what it was built from, is appended to `/data/MANIFEST.tsv`. Keep th
 validation record.
 
 ```bash
-docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.3 vprio-data all
-docker run --rm vyellapa/vprio:0.1.3 vprio-data --help
+docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.4 vprio-data all
+docker run --rm vyellapa/vprio:0.1.4 vprio-data --help
 ```
 
 ## Components
@@ -54,19 +54,33 @@ Set these as environment variables, with `docker run -e NAME=value`:
 | `REGIONS` | A BED file to fetch gnomAD for, instead of exons ± 50 bp. A smaller set is faster, but positions outside it read as absent from gnomAD |
 | `PAD` | Padding around exons for the gnomAD fetch (default 50) |
 | `CHROMS` | Chromosomes to fetch gnomAD for (default 1–22, X and Y) |
-| `GNOMAD_RELEASE` | `exomes` (default), `joint` or `genomes` |
+| `GNOMAD_RELEASE` | `exomes` (default), `joint` or `genomes`. `joint` is recommended: it adds gnomAD's genomes to the exomes, so a variant the exomes lack or filtered still gets a frequency. SpliceAI and PhyloP always come from the exomes, because the joint release carries neither |
 | `ENSEMBL_RELEASE`, `EXOMISER_DATA_VERSION` | Pinned releases (115 and 2512) |
 | `JOBS` | Parallel downloads and builds (default 4) |
 | `KEEP_SOURCES=1` | Keep the downloaded files after building |
 
 `vprio-data --data-dir DIR` builds into a folder other than `/data`.
 
+### Switching gnomAD frequencies to the joint release
+
+The builder skips a chromosome whose `gnomad_chr<N>.osa2` already exists, so move the exome files aside
+first and keep them until the joint build is checked. SpliceAI and PhyloP are already built and are kept.
+
+```bash
+mkdir -p /srv/vprio-data/fastvep/gnomad_exomes_backup
+mv /srv/vprio-data/fastvep/sa/gnomad_chr*.osa2* /srv/vprio-data/fastvep/gnomad_exomes_backup/
+docker run --rm -e GNOMAD_RELEASE=joint -v /srv/vprio-data:/data vyellapa/vprio:0.1.4 vprio-data gnomad
+docker run --rm -v /srv/vprio-data:/data:ro vyellapa/vprio:0.1.4 vprio check
+```
+
+To try it on a few chromosomes first, move only those files and add `-e CHROMS="8 11 17"`.
+
 For example, to build ClinVar from a dated file you already keep:
 
 ```bash
 docker run --rm -v /srv/vprio-data:/data -v /path/to/refs:/refs:ro \
   -e CLINVAR_VCF=/refs/clinvar_20261129.vcf.gz \
-  vyellapa/vprio:0.1.3 vprio-data clinvar
+  vyellapa/vprio:0.1.4 vprio-data clinvar
 ```
 
 ## Refreshing ClinVar
@@ -75,7 +89,7 @@ ClinVar changes weekly. To refresh it, delete the two built ClinVar files, then 
 
 ```bash
 rm /srv/vprio-data/fastvep/sa/clinvar.osa2 /srv/vprio-data/fastvep/sa/clinvar_protein.oga
-docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.3 vprio-data clinvar clinvar_protein check
+docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.4 vprio-data clinvar clinvar_protein check
 ```
 
 For clinical work, treat each refresh as a change: re-run your validation cases before using it.

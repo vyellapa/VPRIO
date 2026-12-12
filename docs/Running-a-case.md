@@ -4,7 +4,7 @@ Mount the reference data read-only at `/data`, and the folder holding the case's
 are written to the folder named by `--out`.
 
 ```bash
-docker run --rm -v /srv/vprio-data:/data:ro -v "$PWD":/case vyellapa/vprio:0.1.3 \
+docker run --rm -v /srv/vprio-data:/data:ro -v "$PWD":/case vyellapa/vprio:0.1.4 \
   vprio run --vcf /case/trio.vcf.gz --ped /case/family.ped --hpo-file /case/hpo.txt --out /case/results
 ```
 
@@ -87,7 +87,7 @@ vprio run --vcf /case/trio.vcf.gz --ped /case/family.ped --gene-list epilepsy=/c
   --gene-list-mode filter --out /case/results
 ```
 
-In the image, each command runs as `docker run ... vyellapa/vprio:0.1.3 vprio run ...`.
+In the image, each command runs as `docker run ... vyellapa/vprio:0.1.4 vprio run ...`.
 
 ## Singletons and trios
 

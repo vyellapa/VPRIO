@@ -64,17 +64,26 @@ def _gt(fv: FindingVariant, sample: str | None) -> str:
     return g.display() if g else ""
 
 
-def _exomiser_cols(fv: FindingVariant) -> dict[str, str]:
+NOT_REPORTED = "not reported"
+
+
+def _exomiser_status(fv: FindingVariant, exomiser_ran: bool) -> str:
+    """'not reported' when Exomiser ran and its output has no row for the variant: its filters removed it.
+    Empty when Exomiser did not run, so the two cases no longer look alike."""
+    return NOT_REPORTED if exomiser_ran and fv.exomiser is None and fv.gene.source != "exomiser" else ""
+
+
+def _exomiser_cols(fv: FindingVariant, exomiser_ran: bool = False) -> dict[str, str]:
     """Exomiser's own ACMG call, for comparison only: fastVEP's is the classification of record."""
     e = fv.exomiser
     return {
-        "exomiser_acmg_class": e.acmg_class if e else "",
+        "exomiser_acmg_class": e.acmg_class if e else _exomiser_status(fv, exomiser_ran),
         "exomiser_acmg_evidence": e.acmg_evidence if e else "",
         "exomiser_spliceai": _num(e.spliceai if e else None),
     }
 
 
-def _row(f: Finding, fv: FindingVariant, case: Case) -> dict[str, str]:
+def _row(f: Finding, fv: FindingVariant, case: Case, exomiser_ran: bool = False) -> dict[str, str]:
     g, v = fv.gene, fv.variant
     return {
         "rank": str(f.rank or ""),
@@ -100,7 +109,7 @@ def _row(f: Finding, fv: FindingVariant, case: Case) -> dict[str, str]:
         "exomiser_gene_score": _num(f.exomiser_gene_score),
         "exomiser_pheno_score": _num(f.pheno_score),
         "exomiser_variant_score": _num(fv.exomiser.variant_score if fv.exomiser else None),
-        **_exomiser_cols(fv),
+        **_exomiser_cols(fv, exomiser_ran),
         "gene_lists": ",".join(f.gene_lists),
         "disease": f.disease,
         "flags": "; ".join(f.flags),
@@ -114,7 +123,7 @@ def write_tsv(result: Result, case: Case, path: Path) -> None:
         w.writeheader()
         for f in result.findings:
             for fv in f.variants:
-                w.writerow(_row(f, fv, case))
+                w.writerow(_row(f, fv, case, result.exomiser_ran))
 
 
 ANNOTATED_COLUMNS = [
@@ -209,10 +218,10 @@ def write_annotated_tsv(result: Result, case: Case, path: Path) -> None:
                     "exomiser_rank": _num(r.exomiser_rank),
                     "exomiser_pheno_score": _num(r.pheno_score),
                     "exomiser_variant_score": _num(fv.exomiser.variant_score if fv.exomiser else None),
-                    **_exomiser_cols(fv),
+                    **_exomiser_cols(fv, result.exomiser_ran),
                     "gene_lists": ",".join(r.gene_lists),
                     "second_hit_flag": "yes" if r.second_hit else "",
-                    "flags": "; ".join(f.flags) if f is not None else "",
+                    "flags": "; ".join(dict.fromkeys([*(f.flags if f is not None else []), *r.variant_flags])),
                     "reason": f.reason if f is not None else "",
                 }
             )
@@ -255,7 +264,7 @@ def write_json(result: Result, case: Case, path: Path, meta: dict) -> None:
                 "points": fv.gene.acmg_points,
                 "by_inheritance": [{"moi": m, "class": c, "criteria": cr} for m, c, cr in fv.gene.acmg_by_moi],
             },
-            "exomiser": None
+            "exomiser": (NOT_REPORTED if _exomiser_status(fv, result.exomiser_ran) else None)
             if fv.exomiser is None
             else {
                 "rank": fv.exomiser.rank,
@@ -347,7 +356,10 @@ def write_html(result: Result, case: Case, path: Path, meta: dict) -> None:
         for f in rows:
             for i, fv in enumerate(f.variants):
                 g = fv.gene
-                ex = f"rank {f.exomiser_rank}, pheno {_num(f.pheno_score)}" if f.exomiser_rank else ""
+                if f.exomiser_rank:
+                    ex = f"rank {f.exomiser_rank}, pheno {_num(f.pheno_score)}" if i == 0 else ""
+                else:
+                    ex = _exomiser_status(fv, result.exomiser_ran)
                 cells = [
                     str(f.rank) if i == 0 else "",
                     f.gene if i == 0 else "",
@@ -359,7 +371,7 @@ def write_html(result: Result, case: Case, path: Path, meta: dict) -> None:
                     _num(fv.variant.gnomad_af),
                     g.acmg_class or "not run",
                     ", ".join(g.acmg_criteria),
-                    ex if i == 0 else "",
+                    ex,
                     (f.reason + (" | " + "; ".join(f.flags) if f.flags else "")) if i == 0 else "",
                 ]
                 mono = {3, 4}

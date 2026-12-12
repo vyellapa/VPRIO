@@ -82,6 +82,71 @@ class VcfTests(unittest.TestCase):
         self.assertEqual(rename, {"1": "chr1", "MT": "chrM"})
 
 
+class DisagreementTests(unittest.TestCase):
+    """A P/LP call that ClinVar confidently calls benign, or that Exomiser filtered out, is flagged."""
+
+    CV2 = "Benign/Likely benign (criteria provided, multiple submitters, no conflicts)"
+
+    def run_case(self, clinvar: str, exomiser_rows):
+        from vprio.case import GeneList
+        from vprio.fastvep import AnnotatedVariant, GeneAnnot
+        from vprio.prioritise import Settings, prioritise
+        from vprio.vcf import parse_genotype
+
+        gene = GeneAnnot(
+            "GENEA", consequence="frameshift_variant", impact="HIGH", hgvsc="c.100dup",
+            acmg_class="LP", acmg_criteria=["PVS1", "PM2_Supporting"],
+        )
+        v = AnnotatedVariant(
+            key=("4", 1000, "A", "AG"), chrom="4", pos=1000, ref="A", alt="AG", filter="PASS",
+            genes=[gene], clinvar=clinvar, genotypes={"S1": parse_genotype({"GT": "1/1"})},
+        )
+        case = resolve_case(["S1"], None, sex="female")
+        return prioritise(
+            [v], {}, exomiser_rows, case, [GeneList("panel", genes={"GENEA"}, moi={"GENEA": "autosomal recessive"})],
+            phenotype_given=False, settings=Settings(), assembly="GRCh38",
+        )
+
+    def test_clinvar_stars(self):
+        from vprio.prioritise import clinvar_benign_stars
+
+        self.assertEqual(clinvar_benign_stars(self.CV2), 2)
+        self.assertEqual(clinvar_benign_stars("Benign (reviewed by expert panel)"), 3)
+        self.assertEqual(clinvar_benign_stars("Likely benign (criteria provided, single submitter)"), 1)
+        self.assertEqual(clinvar_benign_stars("Benign/Likely benign|other (criteria provided, multiple submitters, no conflicts)"), 2)
+        self.assertEqual(clinvar_benign_stars("Conflicting classifications of pathogenicity (criteria provided, conflicting classifications)"), 0)
+        self.assertEqual(clinvar_benign_stars("Pathogenic (reviewed by expert panel)"), 0)
+        self.assertEqual(clinvar_benign_stars("Benign (no assertion criteria provided)"), 0)
+        self.assertEqual(clinvar_benign_stars(""), 0)
+
+    def test_clinvar_benign_holds_lp_at_tier_3(self):
+        r = self.run_case(self.CV2, None)
+        f = r.findings[0]
+        self.assertEqual(f.tier, 3)
+        self.assertTrue(f.reason.startswith("held at tier 3 (was 1): ClinVar classifies it benign"))
+        self.assertTrue(any("ClinVar Benign/Likely benign (2 stars) disagrees with fastVEP's LP" in x for x in f.flags))
+        self.assertEqual(r.stats["plp_held_at_tier_3_by_clinvar"], 1)
+        self.assertFalse(any("Exomiser" in x for x in f.flags))  # Exomiser did not run: nothing to say
+
+    def test_one_star_benign_does_not(self):
+        r = self.run_case("Likely benign (criteria provided, single submitter)", None)
+        self.assertEqual(r.findings[0].tier, 1)
+        self.assertEqual(r.findings[0].flags, [])
+
+    def test_exomiser_filtered_out(self):
+        from vprio.report import _exomiser_cols
+
+        ran = self.run_case("", [])  # Exomiser ran and reported nothing
+        f = ran.findings[0]
+        self.assertEqual(f.tier, 1)
+        self.assertTrue(any("Exomiser ran but did not report GENEA 4:1000:A:AG" in x for x in f.flags))
+        self.assertEqual(_exomiser_cols(f.variants[0], ran.exomiser_ran)["exomiser_acmg_class"], "not reported")
+        self.assertEqual(ran.annotated[0].variant_flags, [x for x in f.flags])
+        skipped = self.run_case("", None)  # Exomiser did not run: the column stays empty
+        self.assertFalse(skipped.exomiser_ran)
+        self.assertEqual(_exomiser_cols(skipped.findings[0].variants[0], skipped.exomiser_ran)["exomiser_acmg_class"], "")
+
+
 class AcmgTests(unittest.TestCase):
     def test_points(self):
         self.assertEqual(criterion_points("PVS1"), 8)

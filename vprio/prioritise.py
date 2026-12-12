@@ -13,10 +13,16 @@ Tiers (fastVEP's class is the classification of record):
      support; protein-altering or splice VUS in a gene-list gene
 A single P/LP heterozygous variant in a recessive gene with support is listed separately as a
 possible missed second hit (CNV/SV, deep intronic, low coverage).
+
+A P/LP call that ClinVar classifies as benign with clinvar_benign_stars_min review stars or more is
+held at tier 3 and flagged. fastVEP does not use ClinVar's benign classifications (ClinGen retired
+BP6), so a variant several laboratories call benign can still come out LP: typically because no
+population frequency was found for it, which turns its absence from gnomAD into PM2.
 """
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
@@ -34,7 +40,7 @@ from .inheritance import (
     transmission,
     zygosity,
 )
-from .vcf import Genotype, Key
+from .vcf import Genotype, Key, key_str
 
 PROTEIN_IMPACTS = frozenset({"HIGH", "MODERATE"})
 
@@ -50,6 +56,7 @@ class Settings:
     gene_list_mode: str = "boost"  # "boost": lists add support; "filter": report listed genes only
     panel_min_confidence: int = 3  # PanelApp confidence level kept from JSON gene lists (3 = green)
     min_parent_depth: int = 10  # parental read depth below which a de novo call is flagged
+    clinvar_benign_stars_min: int = 2  # ClinVar benign at this many review stars holds P/LP at tier 3 (0: off)
 
 
 def is_qualifying(g: GeneAnnot) -> bool:
@@ -61,6 +68,59 @@ def is_qualifying(g: GeneAnnot) -> bool:
     if g.acmg_class in ("B", "LB"):
         return False
     return g.impact in PROTEIN_IMPACTS or "splice" in g.consequence or g.acmg_points >= 2
+
+
+# ClinVar review status to stars, as ClinVar's own documentation scores them.
+_CLINVAR_STARS = (
+    ("practice guideline", 4),
+    ("reviewed by expert panel", 3),
+    ("criteria provided, multiple submitters, no conflicts", 2),
+    ("criteria provided, single submitter", 1),
+    ("criteria provided, conflicting", 1),
+)
+_BENIGN = frozenset({"benign", "likely benign", "benign/likely benign"})
+
+
+def clinvar_benign_stars(clinvar: str) -> int:
+    """Review stars of a ClinVar Benign / Likely benign classification; 0 when ClinVar does not call it benign.
+
+    Reads the 'significance (review status)' text fastVEP's ClinVar annotation becomes in vprio. Only the
+    primary significance counts: 'Benign/Likely benign|other' is benign, 'Conflicting ...' is not.
+    """
+    if not clinvar:
+        return 0
+    sig, _, review = clinvar.partition(" (")
+    primary = re.split(r"[|,;]", sig.lower(), maxsplit=1)[0].strip()
+    if primary not in _BENIGN:
+        return 0
+    review = review.rstrip(")").strip().lower()
+    return next((stars for text, stars in _CLINVAR_STARS if review.startswith(text)), 0)
+
+
+def clinvar_disagreement(fv: "FindingVariant", s: "Settings") -> str | None:
+    """A flag when ClinVar classifies the variant benign with enough review stars, else None."""
+    if s.clinvar_benign_stars_min <= 0:
+        return None
+    stars = clinvar_benign_stars(fv.variant.clinvar)
+    if stars < s.clinvar_benign_stars_min:
+        return None
+    sig = fv.variant.clinvar.partition(" (")[0]
+    cls = fv.gene.acmg_class or "unclassified"
+    return (
+        f"ClinVar {sig} ({stars} stars) disagrees with fastVEP's {cls} for {fv.gene.symbol} {key_str(fv.variant.key)}: "
+        f"check its population frequency"
+    )
+
+
+def exomiser_dropped(fv: "FindingVariant", exomiser_ran: bool) -> str | None:
+    """A flag when Exomiser ran but did not report a P/LP variant: its filters removed it (frequency,
+    quality, effect or inheritance), which for a P/LP call most often means Exomiser found it common."""
+    if not exomiser_ran or fv.exomiser is not None or fv.gene.source == "exomiser" or fv.gene.acmg_class not in ("P", "LP"):
+        return None
+    return (
+        f"Exomiser ran but did not report {fv.gene.symbol} {key_str(fv.variant.key)}: its filters removed it "
+        f"(frequency, quality, effect or inheritance)"
+    )
 
 
 @dataclass
@@ -121,6 +181,7 @@ class AnnotatedRow:
     finding: Finding | None  # the highest-ranked finding the variant belongs to, tiered or not
     no_fit: list[str]  # why no mode of inheritance fits, when none does
     second_hit: bool
+    variant_flags: list[str] = field(default_factory=list)  # ClinVar or Exomiser disagreements on this variant
 
 
 @dataclass
@@ -129,6 +190,7 @@ class Result:
     second_hits: list[SecondHit]
     stats: dict[str, int]
     annotated: list[AnnotatedRow] = field(default_factory=list)
+    exomiser_ran: bool = False  # Exomiser's output was read, so a variant missing from it was filtered out
 
 
 def prioritise(
@@ -143,6 +205,7 @@ def prioritise(
     assembly: str,
 ) -> Result:
     stats: Counter[str] = Counter()
+    exomiser_ran = exomiser_rows is not None
     rows = exomiser_rows or []
     ex_by_key: dict[Key, list[ExomiserRow]] = defaultdict(list)
     ex_by_gene: dict[str, list[ExomiserRow]] = defaultdict(list)
@@ -193,6 +256,7 @@ def prioritise(
         for f in gene_findings:
             _annotate(f, ex_by_gene, gene_lists, gene_info)
             _assign_tier(f, settings, phenotype_given)
+            _check_disagreements(f, settings, exomiser_ran, stats)
         stats["findings_below_tier_3"] += sum(1 for f in gene_findings if f.tier is None)
         every_finding.extend(gene_findings)
         findings.extend(f for f in gene_findings if f.tier is not None)
@@ -205,13 +269,15 @@ def prioritise(
     for i, f in enumerate(findings, 1):
         f.rank = i
     annotated = _annotated_rows(per_gene, every_finding, second_hits, no_fit, inheritance_text, ex_by_gene, gene_lists, gene_info)
+    for r in annotated:
+        r.variant_flags = [x for x in (clinvar_disagreement(r.fv, settings), exomiser_dropped(r.fv, exomiser_ran)) if x]
     if settings.gene_list_mode == "filter" and gene_lists:
         annotated = [r for r in annotated if r.gene_lists]
     for tier in (1, 2, 3):
         stats[f"tier_{tier}"] = sum(1 for f in findings if f.tier == tier)
     stats["second_hit_flags"] = len(second_hits)
     stats["annotated_variant_rows"] = len(annotated)
-    return Result(findings=findings, second_hits=second_hits, stats=dict(stats), annotated=annotated)
+    return Result(findings=findings, second_hits=second_hits, stats=dict(stats), annotated=annotated, exomiser_ran=exomiser_ran)
 
 
 def _annotated_rows(
@@ -488,6 +554,24 @@ def _assign_tier(f: Finding, s: Settings, phenotype_given: bool) -> None:
     else:
         f.tier = None
         f.reason = f"{label}; below tier 3"
+
+
+def _check_disagreements(f: Finding, s: Settings, exomiser_ran: bool, stats: Counter) -> None:
+    """Flag variants ClinVar calls benign or Exomiser filtered out, and hold a contradicted P/LP finding at tier 3."""
+    contradicted = False
+    for fv in f.variants:
+        cv = clinvar_disagreement(fv, s)
+        if cv:
+            f.flags.append(cv)
+            if fv.gene.acmg_class in ("P", "LP"):
+                contradicted = True
+        ex = exomiser_dropped(fv, exomiser_ran)
+        if ex:
+            f.flags.append(ex)
+    if contradicted and f.tier is not None and f.tier < 3:
+        stats["plp_held_at_tier_3_by_clinvar"] += 1
+        f.reason = f"held at tier 3 (was {f.tier}): ClinVar classifies it benign; " + f.reason
+        f.tier = 3
 
 
 def _sort_key(f: Finding) -> tuple:

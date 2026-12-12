@@ -58,6 +58,7 @@ folder.
 | `gene_list_mode` | `boost` | `boost` or `filter` |
 | `panel_min_confidence` | `3` | Lowest PanelApp confidence kept from gene lists (3 = green), in JSON lists and in tables with a confidence column |
 | `min_parent_depth` | `10` | Parental read depth below which a de novo call is flagged |
+| `clinvar_benign_stars_min` | `2` | A P/LP call that ClinVar classifies Benign or Likely benign with at least this many review stars is held at tier 3 and flagged. `0` turns it off |
 
 These are starting values. Set them on your own solved cases. `--top-n`, `--pheno-score-min` and
 `--gene-list-mode` override them for one run.

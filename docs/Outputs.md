@@ -43,11 +43,11 @@ written.
 | `inheritance_fit` | How the genotype fits, or why nothing fits, such as `none: AD: inherited from unaffected father` |
 | `disease` | Disease names for the gene |
 | `exomiser_rank`, `exomiser_pheno_score`, `exomiser_variant_score` | Exomiser's results, when HPO terms were given |
-| `exomiser_acmg_class`, `exomiser_acmg_evidence` | Exomiser's own ACMG call and criteria, for comparison only. fastVEP's call is the classification of record |
+| `exomiser_acmg_class`, `exomiser_acmg_evidence` | Exomiser's own ACMG call and criteria, for comparison only. fastVEP's call is the classification of record. `not reported` means Exomiser ran but its output has no row for the variant: its filters removed it (frequency, quality, effect or inheritance). Empty means Exomiser did not run |
 | `exomiser_spliceai` | SpliceAI's maximum delta score from Exomiser's data (Illumina's precomputed SNV scores), when it has one |
 | `gene_lists` | The lists the gene is on |
 | `second_hit_flag` | `yes` for a single P/LP allele in a recessive gene with support |
-| `flags`, `reason` | Caveats (phase unknown, low parental depth) and why the finding got its tier |
+| `flags`, `reason` | Caveats (phase unknown, low parental depth, a ClinVar or Exomiser disagreement) and why the finding got its tier |
 
 `prioritised_variants.tsv` carries the same three Exomiser columns.
 
@@ -76,6 +76,13 @@ or the gene being on a gene list.
 | 1 | Every variant P/LP, the genotype fits the gene's inheritance, and supported |
 | 2 | P/LP that fits but lacks support; a P/LP + VUS compound heterozygote with support; a de novo VUS in a dominant gene with support or at least 3 ACMG points; a VUS with at least 3 points and support |
 | 3 | Another fitting candidate in Exomiser's top 10 genes (`top_n`); a P/LP + VUS compound heterozygote without support; a protein-altering or splice VUS in a listed gene |
+
+A P/LP call that ClinVar classifies Benign or Likely benign with two or more review stars
+(`clinvar_benign_stars_min`) is held at tier 3, its reason starts `held at tier 3`, and its flags name the
+ClinVar classification. fastVEP does not use ClinVar's benign classifications (ClinGen retired BP6), so such a
+call usually means fastVEP found no population frequency for a common variant and applied PM2. A P/LP call that
+Exomiser ran on but did not report is flagged too, because Exomiser's filters, most often its frequency filter,
+removed it. Neither flag changes fastVEP's class.
 
 Rarity is judged on gnomAD popmax: at most 0.1% for dominant and de novo calls, and at most 1% for
 recessive, X-linked and mitochondrial calls.

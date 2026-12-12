@@ -14,7 +14,7 @@ not store it in the image:
 
 ```bash
 docker run --rm -v /path/root-ca.pem:/certs/root-ca.pem:ro -e VPRIO_EXTRA_CA=/certs/root-ca.pem \
-  -v /srv/vprio-data:/data vyellapa/vprio:0.1.3 vprio-data all
+  -v /srv/vprio-data:/data vyellapa/vprio:0.1.4 vprio-data all
 ```
 
 When building the image, pass it as a build secret: `docker build --secret id=extra_ca,src=root-ca.pem .`
@@ -26,7 +26,7 @@ https://search.clinicalgenome.org/kb/gene-validity, download the CSV, and build 
 
 ```bash
 docker run --rm -v /srv/vprio-data:/data -v "$PWD":/in:ro -e CLINGEN_CSV=/in/Clingen-Gene-Disease-Summary.csv \
-  vyellapa/vprio:0.1.3 vprio-data clingen
+  vyellapa/vprio:0.1.4 vprio-data clingen
 ```
 
 ### `vprio check` says `FAIL fastVEP annotation stack`
@@ -64,6 +64,15 @@ names them.
 
 bcftools cannot select samples from a VCF whose header lacks `##contig` lines. Add them with
 `bcftools reheader --fai <reference>.fai`, using the reference the VCF was called against.
+
+### A frameshift or other P/LP call that ClinVar calls benign
+
+From 0.1.4 such a call is held at tier 3 with a flag naming ClinVar's classification. The usual cause is a
+variant common in the population that fastVEP's gnomAD database has no frequency for, often because the
+gnomAD exomes lack or filtered the site, so its absence reads as PM2. Building gnomAD from the joint release
+(`GNOMAD_RELEASE=joint`, see [Reference data](Reference-data.md)) gives fastVEP the genomes' frequencies too.
+If Exomiser ran, the same variant usually shows `not reported` in `exomiser_acmg_class`: Exomiser's frequency
+filter removed it.
 
 ### `nothing to prioritise`
 
