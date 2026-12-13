@@ -15,7 +15,9 @@ from .case import Case, load_gene_list, load_hpo, load_ped, resolve_case
 from .config import Config
 from .exomiser import ExomiserRow
 from .fastvep import AnnotatedVariant, GeneAnnot, GeneInfo
-from .prioritise import Settings, is_qualifying, prioritise
+from .inheritance import transmission
+from .prioritise import INHERITED, Settings, de_novo_doubt, is_qualifying, prioritise
+from .regions import Regions
 from .util import PipelineError, log, open_text, resolve_tool, run_cmd, run_pipeline, setup_logging, sha256_file, tool_version
 from .vcf import Genotype, Key, iter_records, match_contigs, minimal_key, parse_header
 
@@ -123,7 +125,10 @@ def _run(args, cfg: Config, out: Path, work: Path, logs: Path, stages: dict[str,
     manifest["warnings"] = warnings
     stats: Counter = Counter()
     gene_info: dict[str, GeneInfo] = {}
-    keep = make_keep(case, cfg.prioritisation, {r.key for r in rows or []})
+    regions = gnomad_regions(cfg)
+    if regions is not None:
+        stats["gnomad_regions"] = len(regions)
+    keep = make_keep(case, cfg.prioritisation, {r.key for r in rows or []}, regions, cfg.assembly)
     variants: list[AnnotatedVariant] | None = None
     read = lambda lines: list(  # noqa: E731
         fastvep.read_annotated_vcf(lines, samples=case.trio, proband=case.proband, keep=keep, gene_info=gene_info, stats=stats)
@@ -164,6 +169,18 @@ def _run(args, cfg: Config, out: Path, work: Path, logs: Path, stages: dict[str,
     else:
         stages["fastvep"] = "skipped"
 
+    if (
+        variants
+        and case.mother and case.father
+        and ("hiConfDeNovo" in header.info or "loConfDeNovo" in header.info)
+        and all(v.de_novo_call is None for v in variants)
+    ):
+        msg = (
+            "the input VCF has GATK's PossibleDeNovo annotation (hiConfDeNovo) but the annotated VCF does not: "
+            "de novo calls are judged on parental read depth alone"
+        )
+        log.warning("%s", msg)
+        warnings.append(msg)
     if variants is not None and variants and not any(v.genotypes for v in variants):
         log.info("the annotated VCF has no genotypes: reading them from %s", analysis_vcf)
         gts = load_genotypes(analysis_vcf, {v.key for v in variants}, case.trio)
@@ -223,8 +240,10 @@ def _run(args, cfg: Config, out: Path, work: Path, logs: Path, stages: dict[str,
     log.info("wrote %s", outputs["html"])
 
 
-# INFO fields kept when the input's annotations are stripped: what a structural variant needs.
+# INFO fields kept when the input's annotations are stripped: what a structural variant needs, and
+# GATK PossibleDeNovo's calls (the children whose de novo call it supports), which vprio reads.
 SV_INFO_KEPT = ("END", "SVTYPE", "SVLEN", "CIPOS", "CIEND", "IMPRECISE")
+INFO_KEPT = (*SV_INFO_KEPT, "hiConfDeNovo", "loConfDeNovo")
 
 
 def reference_contigs(fasta: str) -> list[tuple[str, int]] | None:
@@ -270,7 +289,7 @@ def normalise(
     if regions is not None:
         view += ["--targets-file", str(regions)]
     view.append(str(vcf))
-    strip = [bcftools, "annotate", "--remove", "^" + ",".join(f"INFO/{k}" for k in SV_INFO_KEPT), "--output-type", "u"]
+    strip = [bcftools, "annotate", "--remove", "^" + ",".join(f"INFO/{k}" for k in INFO_KEPT), "--output-type", "u"]
     steps = [view, strip]
     ref = reference_contigs(cfg.reference_fasta) if cfg.reference_fasta else None
     if cfg.reference_fasta and ref is None:
@@ -325,8 +344,30 @@ def check_stack(cfg: Config, binary: str, logs: Path) -> None:
     run_cmd(cmd, logs / "fastvep_check_stack.log")
 
 
-def make_keep(case: Case, s: Settings, exomiser_keys: set[Key]) -> Callable[[AnnotatedVariant], bool]:
-    """Which streamed variants to hold in memory: carried by the proband, passing, rare, and qualifying."""
+def gnomad_regions(cfg: Config) -> Regions | None:
+    """The regions fastVEP's gnomAD frequencies were built for; None (PM2 counted everywhere) when not configured."""
+    path = cfg.fastvep.gnomad_regions
+    if not path:
+        log.info("[fastvep] gnomad_regions is not set: PM2 is counted everywhere, including where gnomAD has no data")
+        return None
+    if not Path(path).is_file():
+        log.warning(
+            "[fastvep] gnomad_regions %s does not exist (`vprio-data gnomad` writes it): PM2 is counted everywhere, "
+            "including where gnomAD has no data", path,
+        )
+        return None
+    regions = Regions.from_bed(Path(path))
+    log.info("gnomAD regions: %d intervals from %s; PM2 outside them is not counted", len(regions), path)
+    return regions
+
+
+def make_keep(
+    case: Case, s: Settings, exomiser_keys: set[Key], regions: Regions | None = None, assembly: str = "GRCh38"
+) -> Callable[[AnnotatedVariant], bool]:
+    """Which streamed variants to hold in memory: carried by the proband, passing, rare, and qualifying.
+
+    Also marks each variant as inside or outside gnomAD's regions, which decides whether PM2 counts.
+    """
 
     def keep(v: AnnotatedVariant) -> bool:
         if s.require_pass and v.filter not in ("PASS", ".", ""):
@@ -335,11 +376,17 @@ def make_keep(case: Case, s: Settings, exomiser_keys: set[Key]) -> Callable[[Ann
             g = v.genotypes.get(case.proband)
             if g is None or g.alt_copies() == 0:
                 return False
+        if regions is not None:
+            v.gnomad_covered = regions.overlaps(v.chrom, v.pos, v.pos + max(len(v.ref), 1) - 1)
         if v.key in exomiser_keys:
             return True
         if v.gnomad_af is not None and v.gnomad_af > s.max_af_recessive:
             return False
-        return any(is_qualifying(g) for g in v.genes)
+        doubted = False
+        if v.genotypes and case.mother and case.father:
+            t = transmission(v.genotypes.get(case.proband), v.genotypes.get(case.mother), v.genotypes.get(case.father))
+            doubted = (t == "de_novo" and de_novo_doubt(v, case, s, assembly) is not None) or t in INHERITED
+        return any(is_qualifying(g, v, doubted) for g in v.genes)
 
     return keep
 

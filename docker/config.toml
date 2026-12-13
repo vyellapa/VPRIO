@@ -23,5 +23,7 @@ binary = "fastvep"
 gff3 = "/data/fastvep/Homo_sapiens.GRCh38.115.gff3.gz"
 transcript_cache = "/data/fastvep/Homo_sapiens.GRCh38.115.fastvep.cache"
 sa_dir = "/data/fastvep/sa"
+# The regions gnomAD's frequencies were built for: PM2 is not counted outside them.
+gnomad_regions = "/data/fastvep/sources/targets.bed"
 # A missing source does not fail fastVEP; it turns calls into VUS. This probe stops the run instead.
 check_stack_script = "/opt/fastvep/scripts/check_acmg_stack.py"

@@ -39,7 +39,7 @@ written.
 | `clinvar` | Significance and review status |
 | `acmg_class`, `acmg_points`, `acmg_criteria` | fastVEP's classification, its points and the criteria met |
 | `acmg_by_inheritance` | For genes with several modes, the call for each mode, such as `AD:LB:BS2+BP4` |
-| `gene_inheritance` | The gene's modes of inheritance, from OMIM/ClinGen, Exomiser and gene lists |
+| `gene_inheritance` | The gene's modes of inheritance: from OMIM/ClinGen (Moderate or stronger) and gene lists; only when those name none, from ClinGen's weaker curations, fastVEP's per-mode calls and the modes Exomiser reported the gene in (Exomiser tests every mode) |
 | `inheritance_fit` | How the genotype fits, or why nothing fits, such as `none: AD: inherited from unaffected father` |
 | `disease` | Disease names for the gene |
 | `exomiser_rank`, `exomiser_pheno_score`, `exomiser_variant_score` | Exomiser's results, when HPO terms were given |
@@ -47,7 +47,7 @@ written.
 | `exomiser_spliceai` | SpliceAI's maximum delta score from Exomiser's data (Illumina's precomputed SNV scores), when it has one |
 | `gene_lists` | The lists the gene is on |
 | `second_hit_flag` | `yes` for a single P/LP allele in a recessive gene with support |
-| `flags`, `reason` | Caveats (phase unknown, low parental depth, a ClinVar or Exomiser disagreement) and why the finding got its tier |
+| `flags`, `reason` | Caveats (phase unknown, a de novo call in doubt, PM2 not counted, a ClinVar or Exomiser disagreement) and why the finding got its tier |
 
 `prioritised_variants.tsv` carries the same three Exomiser columns.
 
@@ -74,15 +74,44 @@ or the gene being on a gene list.
 | Tier | Rule |
 | --- | --- |
 | 1 | Every variant P/LP, the genotype fits the gene's inheritance, and supported |
-| 2 | P/LP that fits but lacks support; a P/LP + VUS compound heterozygote with support; a de novo VUS in a dominant gene with support or at least 3 ACMG points; a VUS with at least 3 points and support |
-| 3 | Another fitting candidate in Exomiser's top 10 genes (`top_n`); a P/LP + VUS compound heterozygote without support; a protein-altering or splice VUS in a listed gene |
+| 2 | P/LP that fits but lacks support, in a gene with a known disease; a P/LP + VUS compound heterozygote with support; a trusted de novo VUS in a dominant gene with a predicted effect (HIGH or MODERATE impact, a canonical or 5th-base splice change, or PP3), with support, or with at least 3 ACMG points in a gene with a known disease; a VUS with at least 3 points and support |
+| 3 | A fitting variant Exomiser reported, in one of its top 10 genes (`top_n`); P/LP without support in a gene with no known disease; a P/LP + VUS compound heterozygote without support; a VUS with a predicted effect in a listed gene |
+
+A gene has a known disease when fastVEP's OMIM/ClinGen annotation or Exomiser names one. Exomiser's rank is a
+gene's, so it tiers only the variants Exomiser reported: a variant its filters removed (intronic, common, failed
+allele balance) is not tier 3 because another variant made the gene rank high. In a listed gene, a
+splice-region or polypyrimidine-tract change needs PP3 for tier 3; bare, these are mostly homopolymer artefacts.
 
 A P/LP call that ClinVar classifies Benign or Likely benign with two or more review stars
 (`clinvar_benign_stars_min`) is held at tier 3, its reason starts `held at tier 3`, and its flags name the
 ClinVar classification. fastVEP does not use ClinVar's benign classifications (ClinGen retired BP6), so such a
 call usually means fastVEP found no population frequency for a common variant and applied PM2. A P/LP call that
-Exomiser ran on but did not report is flagged too, because Exomiser's filters, most often its frequency filter,
-removed it. Neither flag changes fastVEP's class.
+Exomiser ran on but did not report is flagged too: Exomiser's filters removed it, most often for allele balance (a
+mosaic or an artefact), frequency or call quality. Its finding is held at tier 2 (`exomiser_removed_max_tier`),
+its reason starting `held at tier 2`, unless ClinVar calls the variant P/LP with two or more review stars
+(`exomiser_removed_clinvar_stars`). Neither flag changes fastVEP's class.
+
+ACMG points are fastVEP's criteria less two kinds that are not evidence for the call:
+- **PM2 outside gnomAD's regions.** `vprio-data` builds gnomAD's frequencies for exons ± 50 bp
+  (`sources/targets.bed`, set as `gnomad_regions`). Outside those regions a missing frequency means nothing was
+  looked up, so PM2 there is not counted, and the variant is flagged `PM2 not counted`.
+- **PS2 and PM6 for a variant the proband inherited** (fastVEP reads genotypes on its own and can differ).
+- **PS2 and PM6 for a de novo call in doubt, or for a variant with no predicted effect.** A predicted effect is
+  HIGH or MODERATE impact, a canonical or 5th-base splice change, or PP3 (for example SpliceAI). A call is in
+  doubt when a parent's read depth is below `min_parent_depth`, or when the VCF carries GATK's PossibleDeNovo
+  annotation (`hiConfDeNovo`/`loConfDeNovo`) and it does not call the variant high confidence for the proband.
+  A homozygous call that neither parent carries is in doubt too (a hemizygous X call in a male is not). The
+  flag says `de novo call in doubt` and why.
+- **PVS1 on a non-coding transcript**: a null variant needs a protein-coding transcript.
+
+When fastVEP's P/LP call rests on criteria not counted here, it is tiered by the points that remain (P at 10
+or more, LP at 6 or more, else VUS), and flagged `rests on criteria not counted here`. fastVEP's class is still
+the one shown and the class of record.
+
+A genome has about 70 true de novo variants but tens of thousands of apparent ones, mostly genotyping errors
+where a parent is thinly covered. Before 0.1.5 these reached tier 2 by the thousand as intronic and flanking
+VUS with PM6 (or PS2) plus PM2, and splice-region calls made up most of what was left. Neither kind of
+criterion changes fastVEP's class.
 
 Rarity is judged on gnomAD popmax: at most 0.1% for dominant and de novo calls, and at most 1% for
 recessive, X-linked and mitochondrial calls.

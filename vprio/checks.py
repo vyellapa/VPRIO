@@ -47,6 +47,11 @@ def check(cfg: Config) -> int:
         add("fastVEP", bool(binary), tool_version([binary, "--version"]) if binary else f"not found: {fv.binary}")
         add("fastVEP GFF3", bool(fv.gff3) and Path(fv.gff3).is_file(), fv.gff3 or "not set")
         add("fastVEP sa_dir", bool(fv.sa_dir) and Path(fv.sa_dir).is_dir(), fv.sa_dir or "not set: nearly every call will be VUS")
+        if fv.gnomad_regions:
+            ok = Path(fv.gnomad_regions).is_file()
+            add("gnomAD regions", ok or None, fv.gnomad_regions if ok else f"{fv.gnomad_regions} missing: PM2 will count where gnomAD has no data")
+        else:
+            add("gnomAD regions", None, "not set: PM2 will count where gnomAD has no data")
         if fv.check_stack_script and binary:
             cmd = [sys.executable, fv.check_stack_script, "--gff3", fv.gff3, "--sa-dir", fv.sa_dir, "--fastvep", binary]
             if cfg.reference_fasta:

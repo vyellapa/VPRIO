@@ -33,6 +33,9 @@ functional_evidence = ""  # optional curator-approved PS3/BS3 rows (chrom, pos, 
 # Recommended: a missing annotation source does not fail fastVEP, it quietly turns calls into VUS.
 check_stack_script = "/opt/fastVEP/scripts/check_acmg_stack.py"
 keep_annotated_vcf = false  # also keep the whole annotated VCF (several GB for a genome)
+# The regions the gnomAD frequencies were built for (`vprio-data gnomad` writes sources/targets.bed). Outside
+# them a missing frequency means nothing was looked up, so PM2 there is not counted. Empty: PM2 counts everywhere.
+gnomad_regions = "/data/fastvep/sources/targets.bed"
 
 [prioritisation]
 top_n = 10  # Exomiser gene ranks that reach tier 3 on rank alone
@@ -43,5 +46,7 @@ vus_points_min = 3  # ACMG points for a VUS to count as pathogenic-leaning
 require_pass = true  # ignore records whose FILTER is not PASS
 gene_list_mode = "boost"  # "boost": a gene list is support; "filter": report listed genes only
 panel_min_confidence = 3  # PanelApp-style JSON lists keep genes at this confidence or above (3 = green)
-min_parent_depth = 10  # flag de novo calls when a parent's read depth is below this
+min_parent_depth = 10  # a de novo call with a parent below this read depth is in doubt: PS2/PM6 not counted
 clinvar_benign_stars_min = 2  # hold a P/LP call at tier 3 when ClinVar calls it benign with this many review stars (0: off)
+exomiser_removed_max_tier = 2  # best tier for a P/LP call Exomiser ran on but removed (1: no cap)
+exomiser_removed_clinvar_stars = 2  # ...unless ClinVar calls it P/LP with this many review stars (0: never)

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
 from .acmg import CLASS_RANK, normalise_class, total_points
-from .inheritance import mois_from_text
+from .inheritance import mois_from_text, weak_validity
 from .util import PipelineError, log, run_cmd
 from .vcf import Genotype, Key, decode, iter_records, minimal_key, parse_header, split_entries, vep_alleles
 
@@ -62,6 +62,10 @@ class AnnotatedVariant:
     gnomad_all_af: float | None = None
     clinvar: str = ""
     genotypes: dict[str, Genotype] = field(default_factory=dict)
+    # Inside the regions fastVEP's gnomAD frequencies were built for; None when those regions are not known.
+    gnomad_covered: bool | None = None
+    # GATK PossibleDeNovo's call for the proband ('high', 'low' or 'none'); None when the VCF has no such annotation.
+    de_novo_call: str | None = None
 
 
 @dataclass
@@ -69,6 +73,7 @@ class GeneInfo:
     symbol: str
     omim: list[str] = field(default_factory=list)
     mois: set[str] = field(default_factory=set)
+    weak_mois: set[str] = field(default_factory=set)  # from ClinGen Limited/Disputed/Refuted curations only
     pli: float | None = None
     loeuf: float | None = None
 
@@ -291,7 +296,10 @@ def _gene_info(info: dict[str, str], fv: dict[str, list[str] | None], into: dict
             gi = into.setdefault(symbol, GeneInfo(symbol))
             gi.omim = [decode(p) for p in e.get("PHENOTYPES", "").split("&") if p]
             for p in gi.omim:
-                gi.mois |= mois_from_text(p)
+                if weak_validity(p):
+                    gi.weak_mois |= mois_from_text(p)
+                else:
+                    gi.mois |= mois_from_text(p)
     constraint_fields = fv.get("FV_GNOMAD_GENE")
     if constraint_fields and "FV_GNOMAD_GENE" in info:
         for e in split_entries(info["FV_GNOMAD_GENE"], constraint_fields):
@@ -299,6 +307,14 @@ def _gene_info(info: dict[str, str], fv: dict[str, list[str] | None], into: dict
             if symbol:
                 gi = into.setdefault(symbol, GeneInfo(symbol))
                 gi.pli, gi.loeuf = _float(e.get("PLI")), _float(e.get("LOEUF"))
+
+
+def _gatk_de_novo(info: dict[str, str], proband: str | None) -> str:
+    if proband in info.get("hiConfDeNovo", "").split(","):
+        return "high"
+    if proband in info.get("loConfDeNovo", "").split(","):
+        return "low"
+    return "none"
 
 
 def read_annotated_vcf(
@@ -324,6 +340,8 @@ def read_annotated_vcf(
     if "ACMG" not in csq_fields:
         log.warning("CSQ has no ACMG field: fastVEP ran without --acmg, so nothing is classified")
     fv = {k: header.format_fields(k) for k in ("FV_GNOMAD", "FV_CLINVAR", "FV_OMIM", "FV_GNOMAD_GENE")}
+    # GATK's PossibleDeNovo (hiConfDeNovo/loConfDeNovo: the children whose de novo call it supports), when present.
+    gatk_de_novo = bool(proband) and ("hiConfDeNovo" in header.info or "loConfDeNovo" in header.info)
     sample_idx = {s: header.samples.index(s) for s in samples if s in header.samples}
     proband_idx = sample_idx.get(proband) if proband else None
     if samples and not sample_idx:
@@ -370,6 +388,7 @@ def read_annotated_vcf(
                 gnomad_all_af=all_af,
                 clinvar=clinvar,
                 genotypes={s: rec.genotype(i).for_alt(ai) for s, i in sample_idx.items()},
+                de_novo_call=_gatk_de_novo(info, proband) if gatk_de_novo else None,
             )
             stats["alts_read"] += 1
             for g in av.genes:  # the class mix shows when a missing source has left everything VUS

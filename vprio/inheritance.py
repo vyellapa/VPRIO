@@ -28,6 +28,14 @@ _CODES = {
     "MITOCHONDRIAL": {"MT"},
 }
 _CLINGEN_MOI = re.compile(r"/(AD|AR|XLD|XLR|XL|SD|MT|UD)\b")
+# ClinGen gene-disease validity too weak to set a gene's mode of inheritance.
+_WEAK_VALIDITY = re.compile(r"ClinGen (Limited|Disputed|Refuted|No Known Disease Relationship)\b", re.IGNORECASE)
+
+
+def weak_validity(text: str) -> bool:
+    """Whether a disease entry is a ClinGen Limited, Disputed, Refuted or No Known Disease Relationship curation:
+    its mode is used only when nothing better names the gene's mode."""
+    return bool(_WEAK_VALIDITY.search(text))
 
 
 def norm_moi(code: str) -> set[str]:

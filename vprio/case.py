@@ -250,8 +250,8 @@ class GeneList:
 def load_gene_list(spec: str, min_confidence: int = 3) -> GeneList:
     """A gene list from 'PATH' or 'NAME=PATH'.
 
-    Accepts one symbol (or Ensembl gene ID) per line, a TSV/CSV with a gene-symbol column,
-    or a PanelApp-style JSON ({"genes": [{"entity_name", "confidence_level", "mode_of_inheritance"}]}).
+    Accepts one symbol (or Ensembl gene ID) per line, a TSV/CSV with a gene-symbol column, a BED whose
+    name column holds the symbol (any column holding an Ensembl gene ID is read too), or a PanelApp-style JSON ({"genes": [{"entity_name", "confidence_level", "mode_of_inheritance"}]}).
     Genes below min_confidence (3 = green) are left out, in a JSON list or in a table with a
     confidence column (confidence_level, confidence or PanelApp's GEL_Status; numbers or green/amber/red).
     """
@@ -305,6 +305,13 @@ def _load_table_list(gl: GeneList, text: str, min_confidence: int) -> None:
     rows = list(csv.reader(io.StringIO("\n".join(lines)), delimiter=delim))
     header = [h.strip().lower() for h in rows[0]]
     sym_col = next((header.index(c) for c in _SYMBOL_COLUMNS if c in header), None)
+    if sym_col is None and all(len(r) >= 4 and r[1].strip().isdigit() and r[2].strip().isdigit() for r in rows):
+        for r in rows:  # a BED: chrom, start, end, name (the symbol), and perhaps an Ensembl gene ID
+            gl.add(r[3])
+            for extra in r[4:]:
+                if extra.strip().upper().startswith("ENSG"):
+                    gl.add(extra)
+        return
     if sym_col is None:  # no header: the first column holds the genes
         for r in rows:
             if r:

@@ -43,6 +43,7 @@ folder.
 | `functional_evidence` | | Optional curator-approved PS3/BS3 rows |
 | `check_stack_script` | | fastVEP's `check_acmg_stack.py`, run before each case. It stops the run if a source is missing (set in the image) |
 | `keep_annotated_vcf` | `false` | Also keep fastVEP's whole annotated VCF |
+| `gnomad_regions` | (`/data/fastvep/sources/targets.bed` in the image) | The regions gnomAD's frequencies were built for. PM2 outside them is not counted. Empty: PM2 counts everywhere |
 | `exomiser_spliceai` | `true` | Give fastVEP Exomiser's SpliceAI scores for the SNVs Exomiser reports (see Outputs) |
 
 ## [prioritisation]
@@ -57,8 +58,10 @@ folder.
 | `require_pass` | `true` | Ignore records whose FILTER is not PASS |
 | `gene_list_mode` | `boost` | `boost` or `filter` |
 | `panel_min_confidence` | `3` | Lowest PanelApp confidence kept from gene lists (3 = green), in JSON lists and in tables with a confidence column |
-| `min_parent_depth` | `10` | Parental read depth below which a de novo call is flagged |
+| `min_parent_depth` | `10` | A de novo call with a parent below this read depth is in doubt: flagged, and PS2/PM6 are not counted |
 | `clinvar_benign_stars_min` | `2` | A P/LP call that ClinVar classifies Benign or Likely benign with at least this many review stars is held at tier 3 and flagged. `0` turns it off |
+| `exomiser_removed_max_tier` | `2` | The best tier for a P/LP call that Exomiser ran on but removed (allele balance, frequency or quality). `1` turns the cap off |
+| `exomiser_removed_clinvar_stars` | `2` | Such a call keeps tier 1 when ClinVar calls it Pathogenic or Likely pathogenic with at least this many review stars. `0`: never |
 
 These are starting values. Set them on your own solved cases. `--top-n`, `--pheno-score-min` and
 `--gene-list-mode` override them for one run.

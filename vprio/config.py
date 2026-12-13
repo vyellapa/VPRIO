@@ -37,6 +37,9 @@ class FastVepConfig:
     functional_evidence: str = ""  # curator-approved PS3/BS3 rows
     check_stack_script: str = ""  # fastVEP's scripts/check_acmg_stack.py, run before each case
     keep_annotated_vcf: bool = False  # also write the whole annotated VCF (large for a genome)
+    # The BED of regions the gnomAD frequencies were built for (`vprio-data gnomad` writes sources/targets.bed).
+    # Outside them a missing frequency is not absence from gnomAD, so PM2 there is not counted.
+    gnomad_regions: str = ""
     # Give fastVEP Exomiser's SpliceAI scores (Illumina's, all SNVs) for the variants Exomiser reports:
     # the shared SpliceAI database comes from gnomAD and has nothing for variants gnomAD has not seen.
     exomiser_spliceai: bool = True
@@ -55,7 +58,7 @@ class Config:
         return asdict(self)
 
 
-_PATH_KEYS = {"jar", "data_directory", "remm_path", "gff3", "transcript_cache", "sa_dir", "acmg_config", "functional_evidence", "check_stack_script", "reference_fasta", "binary", "java", "bcftools"}
+_PATH_KEYS = {"gnomad_regions", "jar", "data_directory", "remm_path", "gff3", "transcript_cache", "sa_dir", "acmg_config", "functional_evidence", "check_stack_script", "reference_fasta", "binary", "java", "bcftools"}
 
 
 def _resolve(base: Path, key: str, value: Any) -> Any:

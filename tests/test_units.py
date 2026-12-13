@@ -138,13 +138,312 @@ class DisagreementTests(unittest.TestCase):
 
         ran = self.run_case("", [])  # Exomiser ran and reported nothing
         f = ran.findings[0]
-        self.assertEqual(f.tier, 1)
+        self.assertEqual(f.tier, 2)  # held at tier 2: Exomiser removed it, and ClinVar does not back the call
+        self.assertTrue(f.reason.startswith("held at tier 2 (was 1): Exomiser removed it"))
+        self.assertEqual(ran.stats["plp_held_by_exomiser_removal"], 1)
         self.assertTrue(any("Exomiser ran but did not report GENEA 4:1000:A:AG" in x for x in f.flags))
         self.assertEqual(_exomiser_cols(f.variants[0], ran.exomiser_ran)["exomiser_acmg_class"], "not reported")
         self.assertEqual(ran.annotated[0].variant_flags, [x for x in f.flags])
         skipped = self.run_case("", None)  # Exomiser did not run: the column stays empty
         self.assertFalse(skipped.exomiser_ran)
         self.assertEqual(_exomiser_cols(skipped.findings[0].variants[0], skipped.exomiser_ran)["exomiser_acmg_class"], "")
+
+
+    def test_clinvar_backs_a_call_exomiser_removed(self):
+        two = self.run_case("Pathogenic (criteria provided, multiple submitters, no conflicts)", [])
+        self.assertEqual(two.findings[0].tier, 1)
+        one = self.run_case("Pathogenic (criteria provided, single submitter)", [])
+        self.assertEqual(one.findings[0].tier, 2)
+        conflicting = self.run_case("Conflicting classifications of pathogenicity (criteria provided, conflicting classifications)", [])
+        self.assertEqual(conflicting.findings[0].tier, 2)
+
+
+class DeNovoTests(unittest.TestCase):
+    """Apparent de novo calls and PM2: what may lift a VUS into tier 2."""
+
+    def run_case(self, *, consequence="missense_variant", impact="MODERATE", criteria=("PS2", "PM2_Supporting"),
+                 acmg="VUS", covered=True, parent_dp=30, call=None, lists=(), mother=(0, 0), disease=True):
+        from vprio.case import GeneList
+        from vprio.fastvep import AnnotatedVariant, GeneAnnot, GeneInfo
+        from vprio.prioritise import Settings, prioritise
+
+        gene = GeneAnnot("GENEA", gene_id="ENSG00000000001", consequence=consequence, impact=impact,
+                         acmg_class=acmg, acmg_criteria=list(criteria))
+        gts = {"P": Genotype((0, 1), dp=30), "M": Genotype(mother, dp=parent_dp), "F": Genotype((0, 0), dp=30)}
+        v = AnnotatedVariant(key=("4", 1000, "C", "T"), chrom="4", pos=1000, ref="C", alt="T", filter="PASS",
+                             genes=[gene], genotypes=gts, gnomad_covered=covered, de_novo_call=call)
+        case = resolve_case(["P", "M", "F"], None, "P", "M", "F", "female")
+        gl = [GeneList("cancer", genes={"GENEA"})] if "GENEA" in lists else []
+        info = {"GENEA": GeneInfo("GENEA", omim=["GENEA disorder (ClinGen Definitive/AD, MONDO:0000001)"], mois={"AD"})} if disease else {}
+        return prioritise([v], info, None, case, gl, phenotype_given=True, settings=Settings(), assembly="GRCh38")
+
+    def tier(self, **kw):
+        r = self.run_case(**kw)
+        return (r.findings[0].tier if r.findings else None), r
+
+    def test_trusted_coding_de_novo_vus_is_tier_2(self):
+        t, r = self.tier()
+        self.assertEqual(t, 2)
+        self.assertIn("de novo in a dominant gene; 5 ACMG points", r.findings[0].reason)
+        self.assertEqual(r.stats["de_novo_calls"], 1)
+        self.assertEqual(r.stats["de_novo_calls_in_doubt"], 0)
+
+    def test_gene_without_known_disease(self):
+        """No OMIM/ClinGen/Exomiser disease and no support: a de novo VUS is not tier 2, a P/LP call is tier 3."""
+        self.assertEqual(self.tier()[0], 2)
+        self.assertIsNone(self.tier(disease=False)[0])
+        self.assertEqual(self.tier(disease=False, lists=("GENEA",))[0], 2)  # a gene list is support
+        null = dict(acmg="LP", criteria=("PVS1", "PM2_Supporting"), consequence="stop_gained", impact="HIGH", mother=(None, None))
+        self.assertEqual(self.tier(**null)[0], 2)
+        t, r = self.tier(disease=False, **null)
+        self.assertEqual(t, 3)
+        self.assertIn("no known disease for the gene", r.findings[0].reason)
+
+    def test_listed_gene_splice_region_needs_pp3(self):
+        """A bare splice-region/polypyrimidine change in a listed gene (often a homopolymer artefact) is not tier 3."""
+        kw = dict(consequence="splice_region_variant&splice_polypyrimidine_tract_variant&intron_variant", impact="LOW",
+                  lists=("GENEA",), mother=(None, None))
+        self.assertIsNone(self.tier(criteria=("PM2_Supporting",), **kw)[0])
+        self.assertEqual(self.tier(criteria=("PM2_Supporting", "PP3"), **kw)[0], 3)
+
+    def test_intronic_de_novo_vus_is_not_tiered(self):
+        """The noise that flooded tier 2: an intronic 0/1, 0/0, 0/0 call with PM6 and PM2 where gnomAD has no data."""
+        for covered in (False, True, None):
+            t, _ = self.tier(consequence="intron_variant", impact="MODIFIER", criteria=("PM6", "PM2_Supporting"), covered=covered)
+            self.assertIsNone(t, covered)
+        # Outside gnomAD's regions it is not even a candidate: PM6 without a predicted effect and PM2 there count for nothing.
+        _, r = self.tier(consequence="intron_variant", impact="MODIFIER", criteria=("PM6", "PM2_Supporting"), covered=False)
+        self.assertEqual(r.annotated, [])
+        _, r = self.tier(consequence="splice_region_variant&intron_variant", impact="LOW", criteria=("PM2_Supporting",), covered=False, mother=(0, 1))
+        self.assertIn("PM2 not counted", r.annotated[0].variant_flags[0])
+
+    def test_splice_region_de_novo_needs_pp3(self):
+        kw = dict(consequence="splice_region_variant&intron_variant", impact="LOW", covered=True)
+        self.assertIsNone(self.tier(criteria=("PS2", "PM2_Supporting"), **kw)[0])
+        self.assertEqual(self.tier(criteria=("PS2", "PM2_Supporting", "PP3"), **kw)[0], 2)
+        self.assertEqual(self.tier(consequence="splice_donor_5th_base_variant&intron_variant", impact="LOW", criteria=("PS2",))[0], 2)
+
+    def test_intronic_de_novo_with_pp3_is_tier_2(self):
+        t, _ = self.tier(consequence="intron_variant", impact="MODIFIER", criteria=("PS2", "PP3"), covered=False)
+        self.assertEqual(t, 2)
+
+    def test_thin_parent_puts_the_de_novo_call_in_doubt(self):
+        t, r = self.tier(parent_dp=5)
+        self.assertIsNone(t)  # PS2 not counted: 1 point (PM2), no support
+        self.assertEqual(r.stats["de_novo_calls_in_doubt"], 1)
+        self.assertEqual(r.annotated[0].fv.points, 1)
+
+    def test_de_novo_without_effect_is_not_evidence_on_a_listed_gene(self):
+        """An intronic de novo call with PS2 (4 points) in a listed gene: PS2 does not count without a predicted effect."""
+        t, r = self.tier(consequence="intron_variant", impact="MODIFIER", criteria=("PS2", "PM2_Supporting"), covered=False, lists=("GENEA",))
+        self.assertIsNone(t)
+        self.assertEqual(r.annotated, [])
+
+    def test_false_tier_1_patterns(self):
+        """Patterns that reached tier 1 on a broad cancer gene list in real genomes, none of them believable."""
+        listed = dict(lists=("GENEA",))
+        # PVS1 on a non-coding transcript, inherited: no protein, so no null variant.
+        t, r = self.tier(acmg="LP", criteria=("PVS1",), consequence="splice_acceptor_variant&non_coding_transcript_variant",
+                         impact="HIGH", mother=(0, 1), **listed)
+        self.assertIsNone(t)
+        # A homozygous 'de novo' insertion downstream of the gene, LP by PS2 + PM3 + PM2: a genotyping artefact.
+        rows = self.run_case(acmg="LP", criteria=("PS2", "PM2_Supporting", "PM3_Supporting"), consequence="downstream_gene_variant",
+                             impact="MODIFIER", **listed)
+        self.assertEqual([f.tier for f in rows.findings], [])
+        # The same criteria on a frameshift, homozygous in the child with reference parents: in doubt, PS2 not counted.
+        hom = self.run_case_gt((1, 1), acmg="LP", criteria=("PS2", "PM2_Supporting", "PM3_Supporting"), consequence="frameshift_variant", impact="HIGH")
+        self.assertNotIn(1, [f.tier for f in hom.findings])
+        self.assertTrue(any("homozygous in the proband but carried by neither parent" in x for f in hom.findings for x in f.flags))
+        self.assertTrue(any("rests on criteria not counted here (PS2)" in x for f in hom.findings for x in f.flags))
+
+    def test_true_de_novo_null_variant_stays_tier_1(self):
+        t, r = self.tier(acmg="P", criteria=("PVS1", "PM2_Supporting", "PM6"), consequence="frameshift_variant", impact="HIGH", lists=("GENEA",))
+        self.assertEqual(t, 1)
+        self.assertEqual(r.findings[0].variants[0].tier_class, "P")
+
+    def run_case_gt(self, proband, **kw):
+        from vprio.case import GeneList
+        from vprio.fastvep import AnnotatedVariant, GeneAnnot
+        from vprio.prioritise import Settings, prioritise
+
+        gene = GeneAnnot("GENEA", consequence=kw["consequence"], impact=kw["impact"], acmg_class=kw["acmg"], acmg_criteria=list(kw["criteria"]))
+        gts = {"P": Genotype(proband, dp=30), "M": Genotype((0, 0), dp=30), "F": Genotype((0, 0), dp=30)}
+        v = AnnotatedVariant(key=("4", 1000, "C", "T"), chrom="4", pos=1000, ref="C", alt="T", filter="PASS", genes=[gene], genotypes=gts)
+        case = resolve_case(["P", "M", "F"], None, "P", "M", "F", "female")
+        return prioritise([v], {}, None, case, [GeneList("cancer", genes={"GENEA"})], phenotype_given=True, settings=Settings(), assembly="GRCh38")
+
+    def test_hemizygous_de_novo_is_not_doubted(self):
+        from vprio.case import GeneList
+        from vprio.fastvep import AnnotatedVariant, GeneAnnot
+        from vprio.prioritise import Settings, prioritise
+
+        gene = GeneAnnot("GENEX", consequence="stop_gained", impact="HIGH", acmg_class="P", acmg_criteria=["PVS1", "PS2", "PM2_Supporting"])
+        gts = {"P": Genotype((1, 1), dp=30), "M": Genotype((0, 0), dp=30), "F": Genotype((0,), dp=30)}
+        v = AnnotatedVariant(key=("X", 50_000_000, "C", "T"), chrom="X", pos=50_000_000, ref="C", alt="T", filter="PASS", genes=[gene], genotypes=gts)
+        case = resolve_case(["P", "M", "F"], None, "P", "M", "F", "male")
+        r = prioritise([v], {}, None, case, [GeneList("l", genes={"GENEX"})], phenotype_given=True, settings=Settings(), assembly="GRCh38")
+        self.assertEqual(r.findings[0].tier, 1)
+        self.assertEqual(r.stats["de_novo_calls_in_doubt"], 0)
+
+    def test_gatk_possible_de_novo(self):
+        self.assertEqual(self.tier(call="high")[0], 2)
+        self.assertIsNone(self.tier(call="low")[0])
+        self.assertIsNone(self.tier(call="none")[0])
+        _, r = self.tier(call="none", lists=("GENEA",))
+        f = r.findings[0]  # on the gene list: tier 3 as a protein-altering VUS, with the doubt shown
+        self.assertEqual(f.tier, 3)
+        self.assertTrue(any("de novo call in doubt (GATK's PossibleDeNovo does not call it)" in x for x in f.flags))
+
+    def test_pm2_outside_gnomad_regions(self):
+        # Not de novo (mother untyped), on a gene list, and PM2 + PP3_Moderate = 3 points inside gnomAD's regions; 2 outside them.
+        kw = dict(criteria=("PM2_Supporting", "PP3_Moderate"), lists=("GENEA",), mother=(None, None))
+        self.assertEqual(self.tier(**kw)[0], 2)
+        t, r = self.tier(covered=False, **kw)
+        self.assertEqual(t, 3)
+        self.assertIn("PM2 not counted", "; ".join(r.findings[0].flags))
+        self.assertEqual(r.stats["variants_outside_gnomad_regions"], 1)
+
+    def test_lp_class_is_kept(self):
+        """fastVEP's class is the class of record: an LP call outside gnomAD's regions stays LP, flagged."""
+        t, r = self.tier(acmg="LP", criteria=("PVS1", "PM2_Supporting"), consequence="stop_gained", impact="HIGH", covered=False)
+        self.assertEqual(t, 2)
+        self.assertEqual(r.findings[0].variants[0].gene.acmg_class, "LP")
+
+    def test_regions(self):
+        from vprio.regions import Regions
+
+        with tempfile.TemporaryDirectory() as d:
+            bed = Path(d) / "t.bed"
+            bed.write_text("chr4\t999\t1050\nchr4\t1040\t1100\nchrX\t10\t20\n")
+            r = Regions.from_bed(bed)
+        self.assertEqual(len(r), 2)  # the two chr4 intervals merge
+        self.assertTrue(r.overlaps("4", 1000))  # BED start 999 is position 1000
+        self.assertFalse(r.overlaps("4", 999))
+        self.assertTrue(r.overlaps("chr4", 1100))
+        self.assertFalse(r.overlaps("4", 1101))
+        self.assertTrue(r.overlaps("4", 990, 1000))  # a deletion reaching into the region
+        self.assertTrue(r.overlaps("X", 11) and not r.overlaps("X", 21) and not r.overlaps("7", 1000))
+
+    def test_keep_marks_coverage_and_drops_doubtful_noise(self):
+        from vprio.fastvep import AnnotatedVariant, GeneAnnot
+        from vprio.prioritise import Settings
+        from vprio.regions import Regions
+        from vprio.runner import make_keep
+
+        case = resolve_case(["P", "M", "F"], None, "P", "M", "F", "female")
+        keep = make_keep(case, Settings(), set(), Regions({"4": [(999, 1050)]}))
+
+        def variant(pos, criteria, parent_dp=30, mother=(0, 0)):
+            g = GeneAnnot("GENEA", consequence="intron_variant", impact="MODIFIER", acmg_class="VUS", acmg_criteria=list(criteria))
+            gts = {"P": Genotype((0, 1), dp=30), "M": Genotype(mother, dp=parent_dp), "F": Genotype((0, 0), dp=30)}
+            return AnnotatedVariant(key=("4", pos, "C", "T"), chrom="4", pos=pos, ref="C", alt="T", filter="PASS", genes=[g], genotypes=gts)
+
+        inherited = ("PM2_Supporting", "PP3")
+        inside, outside = variant(1000, inherited, mother=(0, 1)), variant(5000, inherited, mother=(0, 1))
+        self.assertTrue(keep(inside) and inside.gnomad_covered)  # PM2 + PP3 = 2 points
+        self.assertFalse(keep(outside) or outside.gnomad_covered is not False)  # PP3 alone = 1 point
+        self.assertTrue(keep(variant(5000, ("PM6", "PP3"))))  # a trusted de novo call with PP3: 3 points
+        self.assertFalse(keep(variant(5000, ("PM6", "PP3"), parent_dp=4)))  # in doubt: PP3 alone
+        self.assertFalse(keep(variant(1000, ("PM6", "PM2_Supporting"))))  # no predicted effect: PM2 alone
+
+    def test_reads_gatk_de_novo_calls(self):
+        lines = [
+            "##fileformat=VCFv4.2",
+            '##INFO=<ID=CSQ,Number=.,Type=String,Description="Consequence. Format: Allele|Consequence|IMPACT|SYMBOL|Gene|ACMG|ACMG_CRITERIA">',
+            '##INFO=<ID=hiConfDeNovo,Number=.,Type=String,Description="High confidence possible de novo">',
+            '##INFO=<ID=loConfDeNovo,Number=.,Type=String,Description="Low confidence possible de novo">',
+            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tP\tM\tF",
+        ]
+        rec = "4\t{pos}\t.\tC\tT\t50\tPASS\t{info}CSQ=T|missense_variant|MODERATE|GENEA|ENSG1|VUS|PS2\tGT:DP\t0/1:30\t0/0:30\t0/0:30"
+        lines += [rec.format(pos=1, info="hiConfDeNovo=P;"), rec.format(pos=2, info="loConfDeNovo=X,P;"), rec.format(pos=3, info="")]
+        got = [v.de_novo_call for v in read_annotated_vcf(lines, samples=["P", "M", "F"], proband="P")]
+        self.assertEqual(got, ["high", "low", "none"])
+        plain = [ln for ln in lines if "ConfDeNovo,Number" not in ln]
+        self.assertEqual([v.de_novo_call for v in read_annotated_vcf(plain, samples=["P", "M", "F"], proband="P")], [None] * 3)
+
+
+class ModeAndRankTests(unittest.TestCase):
+    """Where a gene's mode comes from, PS2/PM6 on inherited variants, and what Exomiser's rank may tier."""
+
+    def run_case(self, variants, gene_info, exomiser_rows=None, lists=(), parents=True):
+        from vprio.case import GeneList
+        from vprio.prioritise import Settings, prioritise
+
+        if parents:
+            case = resolve_case(["P", "M", "F"], None, "P", "M", "F", "female")
+        else:
+            case = resolve_case(["P"], None, sex="female")
+        gl = [GeneList("cancer", genes=set(lists))] if lists else []
+        return prioritise(variants, gene_info, exomiser_rows, case, gl, phenotype_given=True, settings=Settings(), assembly="GRCh38")
+
+    def variant(self, pos, cls, criteria, consequence="stop_gained", impact="HIGH", mother=(0, 0), parents=True):
+        from vprio.fastvep import AnnotatedVariant, GeneAnnot
+
+        gene = GeneAnnot("GENEA", consequence=consequence, impact=impact, acmg_class=cls, acmg_criteria=list(criteria))
+        gts = {"P": Genotype((0, 1), dp=30)}
+        if parents:
+            gts |= {"M": Genotype(mother, dp=30), "F": Genotype((0, 0), dp=30)}
+        return AnnotatedVariant(key=("4", pos, "C", "T"), chrom="4", pos=pos, ref="C", alt="T", filter="PASS",
+                                genes=[gene], genotypes=gts, de_novo_call="high")
+
+    def exomiser_row(self, key, moi="AD", pheno=0.1):
+        from vprio.exomiser import ExomiserRow
+
+        return ExomiserRow(rank=1, gene="GENEA", moi=moi, p_value=None, gene_combined=None, gene_pheno=pheno,
+                           gene_variant=None, variant_score=0.5, contributing=True, key=key, functional_class="",
+                           hgvs="", acmg_class="", acmg_evidence="", disease_id="", disease_name="")
+
+    def test_exomiser_mode_is_not_the_gene_mode(self):
+        """Exomiser tests every mode: a de novo null allele in a recessive gene is a carrier, not a dominant finding."""
+        from vprio.fastvep import GeneInfo
+
+        v = self.variant(1000, "P", ("PVS1", "PS2", "PM2_Supporting"))
+        rows = [self.exomiser_row(v.key, moi="AD")]
+        r = self.run_case([v], {"GENEA": GeneInfo("GENEA", mois={"AR"})}, rows, lists=("GENEA",))
+        self.assertFalse([f for f in r.findings if f.tier is not None])
+        self.assertEqual(len(r.second_hits), 1)
+        # With no annotation at all, Exomiser's mode is the fallback.
+        r = self.run_case([v], {}, rows, lists=("GENEA",))
+        self.assertEqual(r.findings[0].tier, 1)
+
+    def test_weak_clingen_curation_sets_no_mode(self):
+        from vprio.fastvep import GeneInfo, _gene_info
+        from vprio.inheritance import weak_validity
+
+        self.assertTrue(weak_validity("colorectal cancer (ClinGen Limited/AD, MONDO:0005575)"))
+        self.assertTrue(weak_validity("hereditary breast carcinoma (ClinGen Refuted/AD, MONDO:0016419)"))
+        self.assertTrue(weak_validity("familial ovarian cancer (ClinGen No Known Disease Relationship/AD, MONDO:0016248)"))
+        self.assertFalse(weak_validity("Bloom syndrome (ClinGen Definitive/AR, MONDO:0008876)"))
+        info = {}
+        fields = {"FV_OMIM": ["SYMBOL", "PHENOTYPES"]}
+        _gene_info({"FV_OMIM": "GENEA|Bloom syndrome (ClinGen Definitive/AR%2C MONDO:0008876)&colorectal cancer (ClinGen Limited/AD%2C MONDO:0005575)"}, fields, info)
+        self.assertEqual((info["GENEA"].mois, info["GENEA"].weak_mois), ({"AR"}, {"AD"}))
+        v = self.variant(1000, "P", ("PVS1", "PS2", "PM2_Supporting"))
+        r = self.run_case([v], info, lists=("GENEA",))
+        self.assertFalse([f for f in r.findings if f.tier is not None])
+        # A weak curation is used when it is all there is.
+        r = self.run_case([v], {"GENEA": GeneInfo("GENEA", weak_mois={"AD"})}, lists=("GENEA",))
+        self.assertEqual(r.findings[0].tier, 1)
+
+    def test_inherited_variant_does_not_count_pm6(self):
+        from vprio.prioritise import FindingVariant
+
+        v = self.variant(1000, "P", ("PVS1", "PM6"), mother=(0, 1))
+        g, pgt = v.genes[0], v.genotypes["P"]
+        inherited = FindingVariant(v, g, pgt, "het", "maternal")
+        self.assertEqual((inherited.criteria, inherited.tier_class), (["PVS1"], "LP"))
+        self.assertEqual(FindingVariant(v, g, pgt, "het", "de_novo").tier_class, "P")
+
+    def test_exomiser_rank_tiers_only_what_exomiser_reported(self):
+        from vprio.fastvep import GeneInfo
+
+        reported = self.variant(1000, "VUS", ("PM2_Supporting",), consequence="missense_variant", impact="MODERATE", parents=False)
+        removed = self.variant(2000, "VUS", ("PM2_Supporting",), consequence="missense_variant", impact="MODERATE", parents=False)
+        r = self.run_case([reported, removed], {"GENEA": GeneInfo("GENEA", mois={"AD"})}, [self.exomiser_row(reported.key)], parents=False)
+        tiers = {f.variants[0].variant.key[1]: f.tier for f in r.findings}
+        self.assertEqual(tiers, {1000: 3})
+        untiered = {a.fv.variant.key[1]: a.finding.tier if a.finding else None for a in r.annotated}
+        self.assertEqual(untiered[2000], None)
 
 
 class AcmgTests(unittest.TestCase):
@@ -271,6 +570,15 @@ class InputTests(unittest.TestCase):
         words = Path(self.tmp.name) / "words.csv"
         words.write_text("gene,confidence\nNPHP4,Green\nPKD1,Amber\nABC1,red\n")
         self.assertEqual(load_gene_list(str(words)).genes, {"NPHP4"})
+
+    def test_gene_list_bed(self):
+        """A BED gene list: the name column is the symbol, and an Ensembl ID column is read too, not the chromosome."""
+        bed = Path(self.tmp.name) / "cancer.bed"
+        bed.write_text("17\t7661779\t7687538\tTP53\tENSG00000141510\n13\t48303747\t48481890\tRB1\tENSG00000139687\n")
+        gl = load_gene_list(f"cancer={bed}")
+        self.assertEqual(gl.genes, {"TP53", "RB1"})
+        self.assertEqual(gl.gene_ids, {"ENSG00000141510", "ENSG00000139687"})
+        self.assertFalse(gl.contains("17"))
 
 
 class ExomiserTests(unittest.TestCase):
