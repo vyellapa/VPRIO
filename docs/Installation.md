@@ -12,6 +12,7 @@ It is published for linux/amd64 and linux/arm64.
 
 | Version | Digest |
 | --- | --- |
+| 0.1.5 | `sha256:71851a751872691aeea7b3a21ec9d4ea81b9d2f3851a0483d0ac12dab8a63784` |
 | 0.1.4 | `sha256:6446334ceb98f169c94df8fe83728f112dc56cb18646c8de9492f599e7ff1de8` |
 | 0.1.3 | `sha256:e880123194c23a820eba8cf81ae19b6a8c4759888edef53739df08299755a2ac` |
 | 0.1.2 | `sha256:cb3d847053f1b5e378884cd4521f0352b1492d4311007f64144feb89fa0d6c76` |
@@ -24,7 +25,7 @@ For clinical work, pull by digest: a tag can be moved, a digest cannot.
 
 ```bash
 docker pull vyellapa/vprio@sha256:6446334ceb98f169c94df8fe83728f112dc56cb18646c8de9492f599e7ff1de8
-docker run --rm vyellapa/vprio:0.1.4 vprio --version
+docker run --rm vyellapa/vprio:0.1.5 vprio --version
 ```
 
 On Linux, add `--user "$(id -u):$(id -g)"` to `docker run`, so that the files written to `/data` and to the
