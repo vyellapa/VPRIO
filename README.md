@@ -49,6 +49,7 @@ Published for linux/amd64 and linux/arm64. Clinical runs should pin a digest
 
 | Version | Digest | Changes |
 | --- | --- | --- |
+| 0.1.6 | `sha256:8a61bfcdd9633e29a22d2270ecf46ba5c9afa050a9844d2aeccd6b5bae3e2bdc` | OMIM's diseases and modes (from HPO's annotation files, `vprio-data hpo`) for the genes ClinGen has not curated: they now have a known disease, and a gene's mode is never taken from Exomiser or fastVEP; ClinVar's compound wordings (`.../Pathogenic, low penetrance`, `&risk factor`) read correctly |
 | 0.1.5 | `sha256:71851a751872691aeea7b3a21ec9d4ea81b9d2f3851a0483d0ac12dab8a63784` | PM2 not counted outside gnomAD's regions; PS2/PM6 only for trusted de novo calls with a predicted effect (GATK PossibleDeNovo read); gene modes from OMIM/ClinGen and gene lists before Exomiser's; Exomiser's top-N tiers only what Exomiser reported; P/LP calls Exomiser removed held at tier 2 unless ClinVar backs them (2+ stars); BED gene lists |
 | 0.1.4 | `sha256:6446334ceb98f169c94df8fe83728f112dc56cb18646c8de9492f599e7ff1de8` | a P/LP call ClinVar classifies benign with 2+ review stars is held at tier 3 and flagged (`clinvar_benign_stars_min`); a P/LP call Exomiser ran on but did not report is flagged, and Exomiser's columns say `not reported` instead of staying empty; docs recommend gnomAD's joint release |
 | 0.1.3 | `sha256:e880123194c23a820eba8cf81ae19b6a8c4759888edef53739df08299755a2ac` | contigs renamed to the reference's before normalising (`M`/`chrM` to `MT`, `chr1` to `1`), so DRAGEN-style VCFs no longer stop bcftools; records on contigs the reference lacks are left out with a warning; a clear error for a VCF without `##contig` lines |
@@ -57,16 +58,16 @@ Published for linux/amd64 and linux/arm64. Clinical runs should pin a digest
 | 0.1.0 | `sha256:982feed12f6c6cd390eb10f63eb5d47b181e6a5eb5b2ffdbc2881134b390a5aa` | First release |
 
 ```bash
-docker pull vyellapa/vprio:0.1.5
+docker pull vyellapa/vprio:0.1.6
 
 # 1. Build the reference data, once per machine. Resumable: run it again after a stop.
-docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.5 vprio-data all
+docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.6 vprio-data all
 
 # 2. Check that every tool and data source answers.
-docker run --rm -v /srv/vprio-data:/data:ro vyellapa/vprio:0.1.5 vprio check
+docker run --rm -v /srv/vprio-data:/data:ro vyellapa/vprio:0.1.6 vprio check
 
 # 3. Run a case: inputs in the current folder, results written beside them.
-docker run --rm -v /srv/vprio-data:/data:ro -v "$PWD":/case vyellapa/vprio:0.1.5 \
+docker run --rm -v /srv/vprio-data:/data:ro -v "$PWD":/case vyellapa/vprio:0.1.6 \
   vprio run --vcf /case/trio.vcf.gz --ped /case/family.ped --hpo-file /case/hpo.txt \
   --gene-list /case/panel.tsv --out /case/results
 ```
@@ -88,7 +89,7 @@ version is recorded in `/data/MANIFEST.tsv`:
   - `CLINVAR_VCF=/refs/clinvar_20261129.vcf.gz` builds ClinVar from your dated NCBI file instead of downloading. The file is still checked for NCBI's `AF_EXAC` field.
   - `REGIONS=/refs/mane_cds_splice_pad20.bed` limits the gnomAD fetch to your regions. It is faster, but positions outside the regions read as absent from gnomAD.
   - A VEP cache is not a substitute for the `gnomad` step: fastVEP's frequency criteria need allele numbers, homozygote counts and filters, and the cache holds frequencies only.
-- **HPC clusters (Apptainer/Singularity):** pull the same image with `apptainer pull vprio.sif docker://vyellapa/vprio:0.1.5`. Then `apptainer run --bind /path/vprio-data:/data,"$PWD":/case vprio.sif vprio run --vcf /case/...`. Use `run`, not `exec`, so the image's entrypoint applies `VPRIO_EXTRA_CA`.
+- **HPC clusters (Apptainer/Singularity):** pull the same image with `apptainer pull vprio.sif docker://vyellapa/vprio:0.1.6`. Then `apptainer run --bind /path/vprio-data:/data,"$PWD":/case vprio.sif vprio run --vcf /case/...`. Use `run`, not `exec`, so the image's entrypoint applies `VPRIO_EXTRA_CA`.
 - **Linux file ownership:** add `--user "$(id -u):$(id -g)"` so `/data` and the results belong to you.
 - **Memory:** Exomiser is given 12 GB (`java_opts`), so allow Docker at least that.
 - **Pinned versions:** Exomiser 15.1.0 with data 2512, fastVEP v0.6.2, Ensembl 115 and gnomAD v4.1. ClinVar is whatever is current when you build; set `CLINVAR_VCF_URL` to a dated weekly file to pin it.

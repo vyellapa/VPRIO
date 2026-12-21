@@ -14,7 +14,7 @@ not store it in the image:
 
 ```bash
 docker run --rm -v /path/root-ca.pem:/certs/root-ca.pem:ro -e VPRIO_EXTRA_CA=/certs/root-ca.pem \
-  -v /srv/vprio-data:/data vyellapa/vprio:0.1.5 vprio-data all
+  -v /srv/vprio-data:/data vyellapa/vprio:0.1.6 vprio-data all
 ```
 
 When building the image, pass it as a build secret: `docker build --secret id=extra_ca,src=root-ca.pem .`
@@ -26,7 +26,7 @@ https://search.clinicalgenome.org/kb/gene-validity, download the CSV, and build 
 
 ```bash
 docker run --rm -v /srv/vprio-data:/data -v "$PWD":/in:ro -e CLINGEN_CSV=/in/Clingen-Gene-Disease-Summary.csv \
-  vyellapa/vprio:0.1.5 vprio-data clingen
+  vyellapa/vprio:0.1.6 vprio-data clingen
 ```
 
 ### `hpo_annotations /data/hpo lacks genes_to_disease.txt, phenotype.hpoa`
