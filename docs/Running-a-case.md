@@ -8,6 +8,43 @@ docker run --rm -v /srv/vprio-data:/data:ro -v "$PWD":/case vyellapa/vprio:0.1.6
   vprio run --vcf /case/trio.vcf.gz --ped /case/family.ped --hpo-file /case/hpo.txt --out /case/results
 ```
 
+## On an HPC cluster with Apptainer
+
+Pull the image once, into the folder that holds the reference data (`data/`, built by `vprio-data`):
+
+```bash
+cd /path/to/VPRIO                 # holds data/ and, after this, vprio-0.1.6.sif
+apptainer pull vprio-0.1.6.sif docker://vyellapa/vprio:0.1.6
+```
+
+For each case, put its files in one folder and bind that folder at `/case`, and the reference data at
+`/data`:
+
+```bash
+VPRIO=/path/to/VPRIO              # holds vprio-0.1.6.sif and data/
+CASE=/path/to/case1               # holds case.vcf.gz (+ .tbi), family.ped, case_hpo.txt, case_genes.tsv
+cd $VPRIO
+apptainer run --bind $VPRIO/data:/data:ro,$CASE:/case vprio-0.1.6.sif \
+  vprio run --vcf /case/case.vcf.gz --ped /case/family.ped \
+    --hpo-file /case/case_hpo.txt --gene-list gc=/case/case_genes.tsv \
+    --out /case/vprio_results
+```
+
+- Inside the container only `/data` and `/case` exist, so every path given to `vprio run` is a container
+  path (`/case/...`), not the path on the cluster.
+- Run on a compute node, not a login node, for example with `srun -c 8 --mem 32G` before `apptainer run`.
+  Exomiser alone takes up to 12 GB, and a genome takes about 10 to 15 minutes.
+- Results are written to `$CASE/vprio_results/`. Start with `report.html`, then
+  `prioritised_variants.tsv` (the tiered findings) and `annotated_variants.tsv` (every candidate). See
+  [Outputs](Outputs.md).
+- For a singleton, leave out `--ped` and give `--sex male` or `--sex female` (and `--proband SAMPLE` if the
+  VCF has more than one sample).
+- HPO terms and a gene list do different jobs, and work best together. The HPO terms drive Exomiser's
+  ranking of every gene; the gene list is support for the tiers, so the genes it names are not missed when
+  the terms rank them low. Keep `--gene-list-mode boost` (the default): `filter` hides findings outside the
+  list. A list of tens to a few hundred genes works well; with thousands, nearly every P/LP call reaches
+  tier 1.
+
 ## Case inputs
 
 | Option | What |
@@ -44,6 +81,24 @@ fields. When the config names a reference FASTA, it renames the VCF's contigs to
 to `1`, `M` or `chrM` to `MT` for the Ensembl reference) and leaves out records on contigs the reference
 does not have, such as decoys, with a warning. It then splits multi-allelic records and left-aligns indels.
 
+### PED file
+
+Six columns separated by tabs or spaces, no header: family, sample, father, mother, sex, phenotype.
+
+```text
+FAM1	PROBAND	FATHER	MOTHER	1	2
+FAM1	FATHER	0	0	1	1
+FAM1	MOTHER	0	0	2	1
+```
+
+- Sample IDs must match the VCF's sample names exactly, and cannot contain spaces.
+- Father and mother are `0` when that parent is not in the family.
+- Sex: `1` male, `2` female, `0` unknown. Give the proband's sex: X-linked calls depend on it.
+- Phenotype: `2` affected, `1` unaffected, `0` unknown. The proband is `2`. A parent whose status is
+  unknown is not taken as unaffected, and inherited dominant findings from that parent are flagged rather
+  than ruled out.
+- Lines starting with `#` are skipped.
+
 ### HPO text file
 
 One HPO ID per line. A label after the ID is optional, and `#` starts a comment:
@@ -51,8 +106,12 @@ One HPO ID per line. A label after the ID is optional, and `#` starts a comment:
 ```text
 # patient phenotype
 HP:0001250	Seizure
-HP:0001263
+HP:0001263	Global developmental delay
+HP:0001252
 ```
+
+Give 5 to 15 specific terms ("Focal impaired awareness seizure" rather than "Seizure"), and leave out
+generic ones such as "Abnormality of the nervous system": they dilute Exomiser's ranking.
 
 Several IDs on one line are all read, and `HP_0001250` is read as `HP:0001250`. A line with no valid ID stops
 the run and names its line number, so a mistyped term is never skipped silently.
@@ -68,6 +127,22 @@ Any of these forms:
   be called `confidence_level`, `confidence` or `gel_status` (PanelApp's TSV export), with numbers or the
   words green, amber and red
 - PanelApp-style JSON (`{"genes": [...]}`)
+
+A gene list with modes of inheritance, as a TSV:
+
+```text
+gene	mode_of_inheritance
+SCN1A	autosomal dominant
+CFTR	autosomal recessive
+OTC	X-linked recessive
+COL4A3	autosomal dominant; autosomal recessive
+```
+
+A list's modes are added to ClinGen's curated ones for that gene, and OMIM's are then not used. Write the modes out in words
+("autosomal dominant", "autosomal recessive", "X-linked dominant", "X-linked recessive", "mitochondrial") or
+in PanelApp's wording ("MONOALLELIC, autosomal or pseudoautosomal", "BIALLELIC, ..."). In 0.1.6,
+abbreviations are not read: `AD`, `AR` or `XLR` alone are ignored, and `AD/AR` is read as AR only. Leave the
+column out rather than use abbreviations; the genes then take ClinGen's or OMIM's modes.
 
 Genes below green (confidence 3, `panel_min_confidence`) are left out, in JSON lists and in tables with a
 confidence column. A gene with a blank confidence is kept. A table without a confidence column is used
