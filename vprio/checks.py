@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import genedisease
 from .config import Config
 from .exomiser import ASSEMBLY
 from .util import resolve_tool, tool_version
@@ -24,6 +25,16 @@ def check(cfg: Config) -> int:
         add("reference FASTA", Path(cfg.reference_fasta).is_file(), cfg.reference_fasta)
     else:
         add("reference FASTA", None, "not set: indels will not be left-aligned, and fastVEP calls no missense changes")
+
+    if cfg.hpo_annotations:
+        d = Path(cfg.hpo_annotations)
+        missing = [f for f in genedisease.FILES if not (d / f).is_file()]
+        if missing:
+            add("OMIM gene-disease (HPO)", False, f"{d} lacks {', '.join(missing)}: run `vprio-data hpo`")
+        else:
+            add("OMIM gene-disease (HPO)", True, f"{d} (release {genedisease.version(d) or 'unknown'})")
+    else:
+        add("OMIM gene-disease (HPO)", None, "not set: genes ClinGen has not curated have no known disease or mode")
 
     ex = cfg.exomiser
     if ex.enabled:

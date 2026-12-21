@@ -11,13 +11,15 @@
 #   clinvar_protein  ClinVar protein and splice index (variant_summary)          ~0.4 GB download
 #   gnomad_genes     gnomAD v4.1 gene constraint                                 ~0.1 GB download
 #   clingen          ClinGen gene-disease validity (fastVEP's `omim` key)        ~1 MB
+#   hpo              HPO's OMIM gene-disease links and inheritance (vprio's      ~40 MB
+#                    known diseases and modes for genes ClinGen has not curated)
 #   repeatmasker     UCSC RepeatMasker intervals (BP3)                           ~0.2 GB download
 #   revel            REVEL v1.3 (PP3/BP4 for missense)                           0.7 GB download, 6.5 GB while building
 #   gnomad           gnomAD v4.1 frequencies, SpliceAI and PhyloP, for exons
 #                    +/- PAD bp of the GFF3 (or REGIONS)                         network-bound: hours
 #   check            fastVEP's own probe that every source answers
 #   fastvep          = clinvar clinvar_protein gnomad_genes clingen repeatmasker revel gnomad
-#   all              = reference exomiser fastvep check
+#   all              = reference exomiser fastvep hpo check
 #
 # Each component skips what is already built, so a stopped run is resumed by running it again.
 # When several are named, a component that fails is reported and the others still run; the exit
@@ -27,6 +29,7 @@
 #
 # Environment (defaults are the pinned releases):
 #   ENSEMBL_RELEASE=115  EXOMISER_DATA_VERSION=2512  GNOMAD_RELEASE=exomes (or joint, genomes)
+#   HPO_RELEASE=v2026-12-09 (a tag of github.com/obophenotype/human-phenotype-ontology)
 #   PAD=50  JOBS=4  CHROMS="1 ... 22 X Y"  REGIONS=<a BED to use instead of the padded exons>
 #   CLINVAR_VCF_URL=<a dated weekly ClinVar VCF, to pin ClinVar>  KEEP_SOURCES=1 to keep downloads
 #   CLINVAR_VCF=<a local NCBI ClinVar VCF you already keep, used instead of downloading>
@@ -38,15 +41,16 @@ COMPONENTS=()
 while [[ $# -gt 0 ]]; do
   case $1 in
     --data-dir) DATA=$2; shift 2 ;;
-    -h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "vprio-data: unknown option $1" >&2; exit 2 ;;
     *) COMPONENTS+=("$1"); shift ;;
   esac
 done
-[[ ${#COMPONENTS[@]} -gt 0 ]] || { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[[ ${#COMPONENTS[@]} -gt 0 ]] || { sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 ENSEMBL_RELEASE=${ENSEMBL_RELEASE:-115}
 EXOMISER_DATA_VERSION=${EXOMISER_DATA_VERSION:-2512}
+HPO_RELEASE=${HPO_RELEASE:-v2026-12-09}
 GNOMAD_RELEASE=${GNOMAD_RELEASE:-exomes}
 PAD=${PAD:-50}
 JOBS=${JOBS:-4}
@@ -205,6 +209,18 @@ clingen() {
   if [[ -n ${CLINGEN_CSV:-} ]]; then tidy "$tsv"; else tidy "$csv" "$tsv"; fi
 }
 
+hpo() {
+  local dir=$DATA/hpo base=https://github.com/obophenotype/human-phenotype-ontology/releases/download/$HPO_RELEASE f version
+  if [[ -s $dir/genes_to_disease.txt && -s $dir/phenotype.hpoa ]]; then log "hpo is built"; return; fi
+  for f in genes_to_disease.txt phenotype.hpoa; do fetch "$base/$f" "$dir/$f.new"; done
+  [[ $(head -1 "$dir/genes_to_disease.txt.new") == ncbi_gene_id*gene_symbol*association_type*disease_id* ]] \
+    || die "genes_to_disease.txt from $base does not look like HPO's; check HPO_RELEASE"
+  grep -q '^database_id.*disease_name.*hpo_id.*aspect' "$dir/phenotype.hpoa.new" || die "phenotype.hpoa from $base does not look like HPO's"
+  version=$(grep -m1 '^#version:' "$dir/phenotype.hpoa.new" | cut -d' ' -f2)
+  for f in genes_to_disease.txt phenotype.hpoa; do mv "$dir/$f.new" "$dir/$f"; done
+  record hpo hpo_annotations "$base" "version=$version mendelian_links=$(grep -c $'\tMENDELIAN\t' "$dir/genes_to_disease.txt")"
+}
+
 repeatmasker() {
   built "$SA/repeatmasker" && { log "repeatmasker is built"; return; }
   local url=https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/rmsk.txt.gz
@@ -279,9 +295,9 @@ FASTVEP_GROUP=(clinvar clinvar_protein gnomad_genes clingen repeatmasker revel g
 STEPS=()
 for c in "${COMPONENTS[@]}"; do
   case $c in
-    all) STEPS+=(reference exomiser "${FASTVEP_GROUP[@]}" check) ;;
+    all) STEPS+=(reference exomiser "${FASTVEP_GROUP[@]}" hpo check) ;;
     fastvep) STEPS+=("${FASTVEP_GROUP[@]}") ;;
-    reference|exomiser|clinvar|clinvar_protein|gnomad_genes|clingen|repeatmasker|revel|gnomad|check) STEPS+=("$c") ;;
+    reference|exomiser|clinvar|clinvar_protein|gnomad_genes|clingen|hpo|repeatmasker|revel|gnomad|check) STEPS+=("$c") ;;
     *) die "unknown component '$c' (see vprio-data --help)" ;;
   esac
 done

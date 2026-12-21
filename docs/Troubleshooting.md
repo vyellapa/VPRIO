@@ -29,6 +29,18 @@ docker run --rm -v /srv/vprio-data:/data -v "$PWD":/in:ro -e CLINGEN_CSV=/in/Cli
   vyellapa/vprio:0.1.5 vprio-data clingen
 ```
 
+### `hpo_annotations /data/hpo lacks genes_to_disease.txt, phenotype.hpoa`
+
+The image's configuration reads OMIM's gene-disease links from `/data/hpo` (since 0.1.6), and a data
+directory built for an earlier version does not have them. Add them, about 40 MB:
+
+```bash
+docker run --rm -v /srv/vprio-data:/data vyellapa/vprio:0.1.6 vprio-data hpo
+```
+
+To run without them, set `hpo_annotations = ""` in your own config: genes ClinGen has not curated then have
+no known disease, as before 0.1.6.
+
 ### `vprio check` says `FAIL fastVEP annotation stack`
 
 The line names the sources that answered nothing, and fastVEP's whole probe report follows the table. Build

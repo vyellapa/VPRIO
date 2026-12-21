@@ -71,9 +71,12 @@ class AnnotatedVariant:
 @dataclass
 class GeneInfo:
     symbol: str
-    omim: list[str] = field(default_factory=list)
+    omim: list[str] = field(default_factory=list)  # fastVEP's 'omim' key: ClinGen gene-disease validity text
     mois: set[str] = field(default_factory=set)
     weak_mois: set[str] = field(default_factory=set)  # from ClinGen Limited/Disputed/Refuted curations only
+    # OMIM's diseases for the gene and their modes, from HPO's annotations (genedisease.py)
+    omim_diseases: list[str] = field(default_factory=list)
+    omim_mois: set[str] = field(default_factory=set)
     pli: float | None = None
     loeuf: float | None = None
 

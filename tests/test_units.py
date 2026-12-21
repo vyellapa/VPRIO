@@ -118,6 +118,22 @@ class DisagreementTests(unittest.TestCase):
         self.assertEqual(clinvar_benign_stars("Pathogenic (reviewed by expert panel)"), 0)
         self.assertEqual(clinvar_benign_stars("Benign (no assertion criteria provided)"), 0)
         self.assertEqual(clinvar_benign_stars(""), 0)
+        self.assertEqual(clinvar_benign_stars("Benign&risk_factor (reviewed by expert panel)"), 3)
+
+    def test_clinvar_compound_wordings(self):
+        """ClinVar's aggregate classification is read by how it starts, so compound wordings are not missed."""
+        from vprio.prioritise import clinvar_benign_stars, clinvar_pathogenic_stars
+
+        mult = "(criteria provided, multiple submitters, no conflicts)"
+        self.assertEqual(clinvar_pathogenic_stars(f"Pathogenic/Likely pathogenic/Pathogenic, low penetrance {mult}"), 2)
+        self.assertEqual(clinvar_pathogenic_stars(f"Pathogenic&risk factor {mult}"), 2)
+        self.assertEqual(clinvar_pathogenic_stars(f"Likely pathogenic, low penetrance {mult}"), 2)
+        self.assertEqual(clinvar_pathogenic_stars(f"Benign&risk factor {mult}"), 0)
+        self.assertEqual(clinvar_benign_stars(f"Benign&risk factor {mult}"), 2)
+        self.assertEqual(clinvar_pathogenic_stars("Conflicting classifications of pathogenicity (criteria provided, conflicting classifications)"), 0)
+        self.assertEqual(clinvar_pathogenic_stars(f"Uncertain significance {mult}"), 0)
+        r = self.run_case(f"Pathogenic/Likely pathogenic/Pathogenic, low penetrance {mult}", [])
+        self.assertEqual(r.findings[0].tier, 1)  # ClinVar backs the call Exomiser removed
 
     def test_clinvar_benign_holds_lp_at_tier_3(self):
         r = self.run_case(self.CV2, None)
@@ -174,7 +190,12 @@ class DeNovoTests(unittest.TestCase):
                              genes=[gene], genotypes=gts, gnomad_covered=covered, de_novo_call=call)
         case = resolve_case(["P", "M", "F"], None, "P", "M", "F", "female")
         gl = [GeneList("cancer", genes={"GENEA"})] if "GENEA" in lists else []
-        info = {"GENEA": GeneInfo("GENEA", omim=["GENEA disorder (ClinGen Definitive/AD, MONDO:0000001)"], mois={"AD"})} if disease else {}
+        if disease == "omim":
+            info = {"GENEA": GeneInfo("GENEA", omim_diseases=["GENEA disorder (OMIM:100001, AD)"], omim_mois={"AD"})}
+        elif disease:
+            info = {"GENEA": GeneInfo("GENEA", omim=["GENEA disorder (ClinGen Definitive/AD, MONDO:0000001)"], mois={"AD"})}
+        else:
+            info = {}
         return prioritise([v], info, None, case, gl, phenotype_given=True, settings=Settings(), assembly="GRCh38")
 
     def tier(self, **kw):
@@ -198,6 +219,9 @@ class DeNovoTests(unittest.TestCase):
         t, r = self.tier(disease=False, **null)
         self.assertEqual(t, 3)
         self.assertIn("no known disease for the gene", r.findings[0].reason)
+        # An OMIM disease (HPO's annotations) is a known disease, like ClinGen's
+        self.assertEqual(self.tier(disease="omim", **null)[0], 2)
+        self.assertEqual(self.tier(disease="omim")[0], 2)
 
     def test_listed_gene_splice_region_needs_pp3(self):
         """A bare splice-region/polypyrimidine change in a listed gene (often a homopolymer artefact) is not tier 3."""
@@ -402,9 +426,49 @@ class ModeAndRankTests(unittest.TestCase):
         r = self.run_case([v], {"GENEA": GeneInfo("GENEA", mois={"AR"})}, rows, lists=("GENEA",))
         self.assertFalse([f for f in r.findings if f.tier is not None])
         self.assertEqual(len(r.second_hits), 1)
-        # With no annotation at all, Exomiser's mode is the fallback.
+        # With no annotation at all, every mode is tried (Exomiser's AD among them, but not because Exomiser said so).
         r = self.run_case([v], {}, rows, lists=("GENEA",))
         self.assertEqual(r.findings[0].tier, 1)
+        self.assertIn("gene inheritance not annotated: every mode was tried", r.findings[0].flags)
+        self.assertEqual(r.annotated[0].gene_inheritance, "AD/AR (not annotated; all tried)")
+
+    def test_omim_fills_genes_clingen_has_not_curated(self):
+        """OMIM's diseases and modes (HPO's annotations) apply when ClinGen and the gene lists name no mode."""
+        from tests.fixtures import write_hpo_annotations
+        from vprio import genedisease
+        from vprio.fastvep import GeneInfo
+
+        with tempfile.TemporaryDirectory() as d:
+            links = genedisease.load(write_hpo_annotations(Path(d)))
+            self.assertEqual(genedisease.version(d), "2026-12-09")
+        # MENDELIAN only (no susceptibility, no Orphanet), no somatic-only disease; a NOT-qualified mode is ignored
+        self.assertEqual(links["GENEA"], [("GENEA recessive disorder (OMIM:100001, AR)", frozenset({"AR"}))])
+        self.assertNotIn("GENEB", links)
+        self.assertEqual(len(links["USH2A"]), 2)
+        info = {}
+        self.assertEqual(genedisease.annotate(info, {"GENEA", "GENEC"}, links), 1)
+        self.assertEqual((info["GENEA"].omim_mois, info["GENEA"].omim_diseases), ({"AR"}, ["GENEA recessive disorder (OMIM:100001, AR)"]))
+        # A de novo null allele in an OMIM-recessive gene is a carrier, however Exomiser reported it
+        v = self.variant(1000, "P", ("PVS1", "PS2", "PM2_Supporting"))
+        r = self.run_case([v], info, [self.exomiser_row(v.key, moi="AD")], lists=("GENEA",))
+        self.assertFalse([f for f in r.findings if f.tier is not None])
+        self.assertEqual(r.annotated[0].gene_inheritance, "AR")
+        self.assertEqual(r.annotated[0].disease, "GENEA recessive disorder (OMIM:100001, AR)")
+        # ClinGen's curation, when there is one, leads; OMIM's does not add to it
+        both = {"GENEA": GeneInfo("GENEA", omim=["GENEA disorder (ClinGen Definitive/AD, MONDO:0000001)"], mois={"AD"},
+                                  omim_diseases=["GENEA recessive disorder (OMIM:100001, AR)"], omim_mois={"AR"})}
+        r = self.run_case([v], both, lists=("GENEA",))
+        self.assertEqual((r.findings[0].tier, r.findings[0].moi), (1, "AD"))
+        self.assertTrue(r.findings[0].disease.startswith("GENEA disorder (ClinGen"))
+        # OMIM's modes and diseases come before ClinGen's weak curations
+        refuted = "hearing loss (ClinGen Refuted/AD, MONDO:0019497)"
+        weak = {"GENEA": GeneInfo("GENEA", omim=[refuted], weak_mois={"AD"}, omim_mois={"AR"},
+                                  omim_diseases=["GENEA recessive disorder (OMIM:100001, AR)"])}
+        r = self.run_case([v], weak, lists=("GENEA",))
+        self.assertFalse([f for f in r.findings if f.tier is not None])
+        self.assertEqual(r.annotated[0].disease, "GENEA recessive disorder (OMIM:100001, AR)")
+        weak["GENEA"].omim_diseases, weak["GENEA"].omim_mois = [], set()
+        self.assertEqual(self.run_case([v], weak, lists=("GENEA",)).annotated[0].disease, refuted)  # all there is
 
     def test_weak_clingen_curation_sets_no_mode(self):
         from vprio.fastvep import GeneInfo, _gene_info

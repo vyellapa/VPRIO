@@ -79,6 +79,7 @@ version is recorded in `/data/MANIFEST.tsv`:
 | `reference` | ~1.2 GB | Ensembl 115 GRCh38 FASTA (bgzipped, indexed), GFF3, fastVEP transcript cache |
 | `exomiser` | 37 GB download, about twice that while unzipping | Exomiser data release 2512 (genome + phenotype) |
 | `clinvar`, `clinvar_protein`, `gnomad_genes`, `clingen`, `repeatmasker` | under 1 GB built | Small downloads |
+| `hpo` | ~40 MB | HPO's OMIM gene-disease links and inheritance (release v2026-12-09), for the genes ClinGen has not curated |
 | `revel` | 6.5 GB while building | REVEL v1.3, for missense PP3/BP4 |
 | `gnomad` | a few GB | gnomAD v4.1 frequencies, SpliceAI and PhyloP, fetched only for exons ± 50 bp. Bound by the network: expect hours |
 | `check` | | fastVEP's probe that every source answers |
@@ -140,7 +141,7 @@ A **finding** is a gene, a mode of inheritance, and the variants whose genotypes
 - **XLR in a male:** hemizygous.
 - **MT:** any call.
 
-A gene's modes come from fastVEP's OMIM/ClinGen annotation (ClinGen Moderate or stronger) and from gene lists. Only when those name none are ClinGen's Limited, Disputed and Refuted curations and the modes Exomiser reported the gene in used: Exomiser tests every mode, so its mode is not the gene's. If no mode is known, every mode is tried and the finding is flagged.
+A gene's modes come from ClinGen's curations (Moderate or stronger, through fastVEP's annotation) and from gene lists. When those name none, they come from OMIM's diseases for the gene, read from HPO's annotation files (`hpo_annotations`, built by `vprio-data hpo`), and then from ClinGen's Limited, Disputed and Refuted curations. The modes Exomiser and fastVEP tested a variant under are never used: Exomiser tests every mode, so its mode is not the gene's. If no mode is known, every mode is tried and the finding is flagged. A gene has a known disease when ClinGen, OMIM (through HPO's files) or Exomiser names one.
 
 | Tier | Rule |
 | --- | --- |
@@ -168,7 +169,7 @@ Without fastVEP, candidates come from Exomiser alone and every class reads `not 
 python3 -m unittest discover -s tests -t .
 ```
 
-There are 62 tests:
+There are 64 tests:
 - Real fastVEP output (`tests/data/fastvep_benchmark_excerpt.vcf`, two records copied from fastVEP's ACMG benchmark, Apache-2.0).
 - A synthetic trio (`tests/fixtures.py`) covering:
   - a de novo variant, a hemizygous X-linked variant, a homozygous variant, a compound heterozygote in trans and a single P allele in a recessive gene
@@ -181,7 +182,8 @@ There are 62 tests:
 - Gene-list tables with a confidence column (numbers or PanelApp's colours).
 - `vprio check` naming the sources fastVEP's probe found missing.
 - De novo calls and PM2: a trusted coding de novo VUS reaches tier 2, an intronic one does not; a thin parent or GATK's PossibleDeNovo not calling it puts the call in doubt and PS2/PM6 stop counting; PM2 outside gnomAD's regions is not counted, without changing fastVEP's class; GATK's `hiConfDeNovo`/`loConfDeNovo` read from the annotated VCF; BED gene lists.
-- ClinVar review stars read from fastVEP's annotation; a P/LP call ClinVar calls benign with two stars held at tier 3, with one star left alone; a P/LP call Exomiser ran on but did not report flagged and shown as `not reported`, and left empty when Exomiser did not run.
+- ClinVar review stars read from fastVEP's annotation, including compound wordings (`Pathogenic/Likely pathogenic/Pathogenic, low penetrance`, `Benign&risk factor`); a P/LP call ClinVar calls benign with two stars held at tier 3, with one star left alone; a P/LP call Exomiser ran on but did not report flagged and shown as `not reported`, and left empty when Exomiser did not run.
+- OMIM's diseases and modes from HPO's files: Mendelian links only (no susceptibility, Orphanet or somatic-only entries); ClinGen leads where it has a curation; an OMIM-recessive gene's single null allele is a carrier however Exomiser reported it; an OMIM disease counts as a known disease.
 
 ## Status and what to check on the first real run
 
@@ -189,6 +191,7 @@ There are 62 tests:
 - **Exomiser's SpliceAI scores reach fastVEP's classification (0.1.2).** This was tested in the container with fastVEP 0.6.2 on a synthetic intron +5 SNV in CFTR. With an Exomiser SpliceAI score of 0.62, fastVEP's splice PP3 fired. With the pass-through off it did not. When a gnomAD-style database also scored the variant (0.05), Exomiser's score was used, and without the pass-through the low score gave BP4.
 - **ClinVar and Exomiser disagreements are flagged (0.1.4).** On a real targeted-panel case, three homozygous 1-bp duplications reached tier 1 as LP (PVS1 plus PM2) although ClinVar classifies each Benign/Likely benign with multiple submitters and Exomiser's frequency filter had removed them. fastVEP's exome-only gnomAD data had no frequency for them. 0.1.4 holds such calls at tier 3 with a flag, and the docs recommend building gnomAD from the joint release.
 - **Apparent de novo noise is kept out of tier 2 (0.1.5).** On real whole-genome trios, 0.1.4 put tens of thousands of VUS per genome in tier 2: intronic and flanking child-only calls, mostly genotyping errors, scored PM6 or PS2 plus PM2 because gnomAD's frequencies were built for exons only. 0.1.5 counts PS2/PM6 only for a trusted call with a predicted effect (HIGH or MODERATE impact, a canonical or 5th-base splice change, or PP3), and does not count PM2 outside gnomAD's regions. A homozygous call neither parent carries is not a trusted de novo, PVS1 on a non-coding transcript is not counted, and a P/LP call resting on criteria not counted is tiered by the points that remain. Also in 0.1.5: a gene's mode of inheritance comes from OMIM/ClinGen (Moderate or stronger) and gene lists, and only otherwise from weaker ClinGen curations or the modes Exomiser reported it in (Exomiser tests every mode, which had made carriers of recessive alleles dominant findings); PS2/PM6 are not counted for an inherited variant; Exomiser's top-N rule tiers only variants Exomiser reported; in a gene with no known disease and no support, a de novo VUS is not tier 2 and a P/LP call is tier 3; a listed gene's splice-region change needs PP3 for tier 3; and a P/LP call Exomiser removed is held at tier 2 unless ClinVar backs it with 2+ stars.
+- **Genes ClinGen has not curated get OMIM's diseases and modes (0.1.6).** ClinGen curates about 3,100 genes; OMIM links about 4,900 to Mendelian diseases, so about 2,000 disease genes looked disease-free to 0.1.5. Their P/LP calls without support were held at tier 3 ("no known disease"), and their mode fell back to the one Exomiser tested, which made carriers in recessive genes such as SLC12A3, CYP21A2 and GALT dominant findings. 0.1.6 reads OMIM's links and inheritance from HPO's free annotation files, after ClinGen and before ClinGen's weak curations, and no longer reads a gene's mode from Exomiser or fastVEP. ClinVar's compound wordings (`Pathogenic/Likely pathogenic/Pathogenic, low penetrance`, as for TP53 p.R337H, or `Benign&risk factor`) are now read as P/LP or benign.
 - **DRAGEN-style contig names are handled (0.1.3).** A whole-genome VCF that names the mitochondrion `M` stopped 0.1.2's normalisation against the Ensembl reference (`MT`) on a real cluster run. 0.1.3 renames the contigs first. It was tested in the container, on both architectures, with a synthetic VCF using `chr1`…`chrM` and two decoy contigs: the records came out as `1`…`MT`, and the decoys were left out with a warning.
 - **Exomiser 15.1.0 has not run with real data yet.** Its 37 GB data release was not downloaded on the development laptop. The job files mirror Exomiser's own examples (`pfeiffer-phenopacket.yml`, `pfeiffer-family.yml`, `output-options.yml`). Every flag vprio passes was checked against 15.1.0's `analyse --help`. On the first real case, check that `logs/exomiser.log` is clean.
 - **Exomiser and fastVEP variants are joined on chrom-pos-ref-alt after trimming shared bases.** `exomiser_variants_not_annotated` in the run statistics counts Exomiser variants with no fastVEP match. If it is large, the two tools represent some alleles differently.

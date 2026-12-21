@@ -20,6 +20,7 @@ docker run --rm vyellapa/vprio:0.1.5 vprio-data --help
 | `clinvar_protein` | ClinVar protein and splice index, from `variant_summary` | 0.4 GB download | yes |
 | `gnomad_genes` | gnomAD v4.1 gene constraint | 0.1 GB download | yes |
 | `clingen` | ClinGen gene-disease validity | 1 MB | yes |
+| `hpo` | HPO's OMIM gene-disease links (`genes_to_disease.txt`) and disease inheritance (`phenotype.hpoa`), for the genes ClinGen has not curated | about 40 MB | yes |
 | `repeatmasker` | UCSC RepeatMasker intervals, for BP3 | 0.2 GB download | yes |
 | `revel` | REVEL v1.3, for missense PP3/BP4 | 0.7 GB download, 6.5 GB while building | no |
 | `gnomad` | gnomAD v4.1 frequencies, SpliceAI and PhyloP, fetched for exons ± 50 bp only | a few GB; hours, bound by the network | no |
@@ -27,7 +28,7 @@ docker run --rm vyellapa/vprio:0.1.5 vprio-data --help
 
 Two names build groups of components:
 - `fastvep` builds `clinvar clinvar_protein gnomad_genes clingen repeatmasker revel gnomad`.
-- `all` builds `reference exomiser fastvep check`.
+- `all` builds `reference exomiser fastvep hpo check`.
 
 When several components are named, one that fails (a server outage, say) is reported and the rest still
 run. The last line names the ones that failed, and the exit status is non-zero. Run `vprio-data` again with
@@ -55,7 +56,7 @@ Set these as environment variables, with `docker run -e NAME=value`:
 | `PAD` | Padding around exons for the gnomAD fetch (default 50) |
 | `CHROMS` | Chromosomes to fetch gnomAD for (default 1–22, X and Y) |
 | `GNOMAD_RELEASE` | `exomes` (default), `joint` or `genomes`. `joint` is recommended: it adds gnomAD's genomes to the exomes, so a variant the exomes lack or filtered still gets a frequency. SpliceAI and PhyloP always come from the exomes, because the joint release carries neither |
-| `ENSEMBL_RELEASE`, `EXOMISER_DATA_VERSION` | Pinned releases (115 and 2512) |
+| `ENSEMBL_RELEASE`, `EXOMISER_DATA_VERSION`, `HPO_RELEASE` | Pinned releases (115, 2512 and v2026-12-09, a tag of github.com/obophenotype/human-phenotype-ontology) |
 | `JOBS` | Parallel downloads and builds (default 4) |
 | `KEEP_SOURCES=1` | Keep the downloaded files after building |
 

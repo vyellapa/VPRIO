@@ -14,6 +14,7 @@ folder.
 | `assembly` | `GRCh38` | `GRCh38` or `GRCh37` |
 | `bcftools` | `bcftools` | Path or name of bcftools |
 | `reference_fasta` | | Reference FASTA. Used to left-align indels, and given to fastVEP (without it, fastVEP makes no missense calls) |
+| `hpo_annotations` | | Directory with HPO's `genes_to_disease.txt` and `phenotype.hpoa` (`vprio-data hpo`; `/data/hpo` in the image). Gives OMIM's diseases and modes of inheritance to the genes ClinGen has not curated. Without it those genes have no known disease and every mode is tried; with it set but the files missing, a run stops before it starts |
 
 ## [exomiser]
 

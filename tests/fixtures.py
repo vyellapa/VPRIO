@@ -202,6 +202,33 @@ def _exomiser_tsv() -> str:
     return "\n".join(lines) + "\n"
 
 
+def write_hpo_annotations(d: Path) -> Path:
+    """A few lines of HPO's genes_to_disease.txt and phenotype.hpoa (OMIM diseases and their inheritance)."""
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "genes_to_disease.txt").write_text(
+        "ncbi_gene_id\tgene_symbol\tassociation_type\tdisease_id\tsource\n"
+        "NCBIGene:7399\tUSH2A\tMENDELIAN\tOMIM:276901\tmim2gene\n"
+        "NCBIGene:7399\tUSH2A\tMENDELIAN\tOMIM:613809\tmim2gene\n"
+        "NCBIGene:1\tGENEA\tMENDELIAN\tOMIM:100001\tmim2gene\n"
+        "NCBIGene:1\tGENEA\tPOLYGENIC\tOMIM:100002\tmim2gene\n"
+        "NCBIGene:1\tGENEA\tMENDELIAN\tOMIM:100003\tmim2gene\n"
+        "NCBIGene:2\tGENEB\tUNKNOWN\tORPHA:1\torphanet\n"
+    )
+    hdr = "database_id\tdisease_name\tqualifier\thpo_id\treference\tevidence\tonset\tfrequency\tsex\tmodifier\taspect\tbiocuration\n"
+    row = "{}\t{}\t{}\t{}\tPMID:1\tTAS\t\t\t\t\t{}\tHPO:test\n"
+    (d / "phenotype.hpoa").write_text(
+        "#description: test\n#version: 2026-12-09\n" + hdr
+        + row.format("OMIM:276901", "Usher syndrome, type 2A", "", "HP:0000007", "I")
+        + row.format("OMIM:276901", "Usher syndrome, type 2A", "", "HP:0000365", "P")
+        + row.format("OMIM:613809", "Retinitis pigmentosa 39", "", "HP:0000007", "I")
+        + row.format("OMIM:100001", "GENEA recessive disorder", "", "HP:0000007", "I")
+        + row.format("OMIM:100001", "GENEA recessive disorder", "NOT", "HP:0000006", "I")
+        + row.format("OMIM:100002", "GENEA susceptibility", "", "HP:0000006", "I")
+        + row.format("OMIM:100003", "GENEA-related carcinoma", "", "HP:0001442", "I")
+    )
+    return d
+
+
 def write_fixtures(d: Path) -> dict[str, Path]:
     d.mkdir(parents=True, exist_ok=True)
     paths = {
@@ -212,6 +239,7 @@ def write_fixtures(d: Path) -> dict[str, Path]:
         "hpo": d / "hpo.txt",
         "panel": d / "panel.txt",
         "panelapp": d / "panelapp.json",
+        "hpo_annotations": d / "hpo_annotations",
     }
     paths["annotated"].write_text(
         "\n".join(BASE_HEADER + ANNOTATION_HEADER + [COLUMNS] + [_annotated_line(v) for v in SCENARIOS] + [SV_LINE]) + "\n"
@@ -221,6 +249,7 @@ def write_fixtures(d: Path) -> dict[str, Path]:
     paths["ped"].write_text("FAM1\tPROBAND\tFATHER\tMOTHER\t1\t2\nFAM1\tFATHER\t0\t0\t1\t1\nFAM1\tMOTHER\t0\t0\t2\t1\n")
     paths["hpo"].write_text("# case phenotype\nHP:0001250\tSeizure\nHP:0001263\tGlobal developmental delay\n")
     paths["panel"].write_text("# renal and sensory genes\nNPHP4\nCFTR\nUSH2A\n")
+    write_hpo_annotations(paths["hpo_annotations"])
     paths["panelapp"].write_text(
         json.dumps(
             {

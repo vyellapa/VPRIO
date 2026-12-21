@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import __version__, exomiser, fastvep, report
+from . import __version__, exomiser, fastvep, genedisease, report
 from .case import Case, load_gene_list, load_hpo, load_ped, resolve_case
 from .config import Config
 from .exomiser import ExomiserRow
@@ -76,6 +76,7 @@ def _run(args, cfg: Config, out: Path, work: Path, logs: Path, stages: dict[str,
     ph = load_hpo(args.hpo or [], [Path(p) for p in args.hpo_file or []], Path(args.phenopacket) if args.phenopacket else None)
     log.info("%d HPO terms", len(ph.hpo_ids))
     gene_lists = [load_gene_list(spec, cfg.prioritisation.panel_min_confidence) for spec in args.gene_list or []]
+    omim_links = genedisease.load(cfg.hpo_annotations) if cfg.hpo_annotations else None  # read now: fail before the tools run
     manifest["inputs"] = {
         "vcf": {"path": str(vcf.resolve()), "sha256": sha256_file(vcf)},
         "ped": str(Path(args.ped).resolve()) if args.ped else None,
@@ -83,6 +84,7 @@ def _run(args, cfg: Config, out: Path, work: Path, logs: Path, stages: dict[str,
         "hpo_terms": ph.hpo_ids,
         "excluded_hpo_terms": ph.excluded,
         "gene_lists": {gl.name: len(gl.genes) + len(gl.gene_ids) for gl in gene_lists},
+        "hpo_annotations": {"path": cfg.hpo_annotations, "version": genedisease.version(cfg.hpo_annotations)} if omim_links else None,
     }
 
     run_exomiser = args.exomiser_tsv is None and cfg.exomiser.enabled and not args.skip_exomiser and bool(ph.hpo_ids)
@@ -196,6 +198,13 @@ def _run(args, cfg: Config, out: Path, work: Path, logs: Path, stages: dict[str,
         variants = variants_from_exomiser(rows, load_genotypes(analysis_vcf, {r.key for r in rows}, case.trio))
 
     # 5. prioritise
+    if omim_links is not None:
+        symbols = {g.symbol for v in variants for g in v.genes if g.symbol}
+        n_omim = genedisease.annotate(gene_info, symbols, omim_links)
+    else:
+        msg = "hpo_annotations is not set: genes ClinGen has not curated have no known disease, and their mode is unknown"
+        log.warning("%s", msg)
+        warnings.append(msg)
     result = prioritise(
         variants,
         gene_info,
@@ -207,6 +216,8 @@ def _run(args, cfg: Config, out: Path, work: Path, logs: Path, stages: dict[str,
         assembly=cfg.assembly,
     )
     result.stats.update({f"fastvep_{k}": v for k, v in stats.items()})
+    if omim_links is not None:
+        result.stats["omim_annotated_genes"] = n_omim
 
     # 6. reports
     meta = {

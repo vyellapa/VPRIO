@@ -51,6 +51,7 @@ from .inheritance import (
     parent_depth_low,
     phase_of,
     transmission,
+    weak_validity,
     zygosity,
 )
 from .vcf import Genotype, Key, key_str
@@ -208,16 +209,18 @@ _CLINVAR_STARS = (
     ("criteria provided, single submitter", 1),
     ("criteria provided, conflicting", 1),
 )
-_BENIGN = frozenset({"benign", "likely benign", "benign/likely benign"})
-_PATHOGENIC = frozenset({"pathogenic", "likely pathogenic", "pathogenic/likely pathogenic"})
+# ClinVar's aggregate classification is read by how it starts: 'Pathogenic/Likely pathogenic/Pathogenic, low
+# penetrance' and 'Pathogenic&risk factor' are pathogenic, 'Benign&risk factor' benign. 'Conflicting ...' is neither.
+_BENIGN = ("benign", "likely benign")
+_PATHOGENIC = ("pathogenic", "likely pathogenic")
 
 
-def _clinvar_stars(clinvar: str, classes: frozenset[str]) -> int:
+def _clinvar_stars(clinvar: str, classes: tuple[str, ...]) -> int:
     if not clinvar:
         return 0
     sig, _, review = clinvar.partition(" (")
-    primary = re.split(r"[|,;]", sig.lower(), maxsplit=1)[0].strip()
-    if primary not in classes:
+    primary = re.split(r"[|;&]", sig.lower(), maxsplit=1)[0].replace("_", " ").strip()
+    if not primary.startswith(classes):
         return 0
     review = review.rstrip(")").strip().lower()
     return next((stars for text, stars in _CLINVAR_STARS if review.startswith(text)), 0)
@@ -409,7 +412,7 @@ def prioritise(
     for symbol in sorted(per_gene):
         fvs = per_gene[symbol]
         allowed = chrom_mois(fvs[0].variant.key[0])
-        mois = _gene_mois(symbol, fvs, gene_info, ex_by_gene, gene_lists) & allowed
+        mois = _gene_mois(symbol, gene_info, gene_lists) & allowed
         gene_flags: list[str] = []
         if not mois:
             mois = allowed
@@ -473,9 +476,7 @@ def _annotated_rows(
     for symbol, fvs in per_gene.items():
         ex = ex_by_gene.get(symbol, [])
         best = min(ex, key=lambda r: r.rank) if ex else None
-        disease = best.disease_name if best and best.disease_name else ""
-        if not disease and symbol in gene_info and gene_info[symbol].omim:
-            disease = "; ".join(gene_info[symbol].omim[:3])
+        disease = (best.disease_name if best and best.disease_name else "") or gene_disease(symbol, gene_info)
         ids = {fv.gene.gene_id for fv in fvs if fv.gene.gene_id}
         lists = [gl.name for gl in gene_lists if gl.contains(symbol, ids)]
         pheno = max((r.gene_pheno for r in ex if r.gene_pheno is not None), default=None)
@@ -514,17 +515,11 @@ def _annotated_rows(
     return sorted(rows, key=order)
 
 
-def _gene_mois(
-    symbol: str,
-    fvs: list[FindingVariant],
-    gene_info: dict[str, GeneInfo],
-    ex_by_gene: dict[str, list[ExomiserRow]],
-    gene_lists: list[GeneList],
-) -> set[str]:
-    """The gene's modes of inheritance: from OMIM, ClinGen (Definitive to Moderate, or not graded) and gene lists.
-    Only when those name none: ClinGen's weaker curations, the modes fastVEP classified under, and the modes
-    Exomiser reported the gene in. Exomiser tests every mode, so its mode is not the gene's: read as the
-    gene's, it made a carrier of a recessive allele a dominant finding."""
+def _gene_mois(symbol: str, gene_info: dict[str, GeneInfo], gene_lists: list[GeneList]) -> set[str]:
+    """The gene's modes of inheritance: from ClinGen (Definitive to Moderate, or not graded) and gene lists;
+    when those name none, OMIM's (from HPO's annotations); then ClinGen's weaker curations. With none, every
+    mode is tried. The modes Exomiser and fastVEP tested a variant under are never the gene's: Exomiser tests
+    every mode, and read as the gene's, its mode made a carrier of a recessive allele a dominant finding."""
     mois: set[str] = set()
     gi = gene_info.get(symbol)
     if gi is not None:
@@ -532,16 +527,20 @@ def _gene_mois(
     for gl in gene_lists:
         if symbol.upper() in gl.moi:
             mois |= mois_from_text(gl.moi[symbol.upper()])
-    if mois:
+    if mois or gi is None:
         return mois
-    if gi is not None:
-        mois |= gi.weak_mois
-    for fv in fvs:
-        for moi, _cls, _crit in fv.gene.acmg_by_moi:
-            mois |= norm_moi(moi)
-    for r in ex_by_gene.get(symbol, []):
-        mois |= norm_moi(r.moi)
-    return mois
+    return set(gi.omim_mois or gi.weak_mois)
+
+
+def gene_disease(symbol: str, gene_info: dict[str, GeneInfo]) -> str:
+    """The gene's diseases when Exomiser named none, in the order its modes are taken: ClinGen's curations
+    (Moderate or stronger), else OMIM's, else ClinGen's weaker ones (Limited, Disputed, Refuted)."""
+    gi = gene_info.get(symbol)
+    if gi is None:
+        return ""
+    strong = [p for p in gi.omim if not weak_validity(p)]
+    weak = [p for p in gi.omim if weak_validity(p)]
+    return "; ".join((strong or gi.omim_diseases or weak)[:3])
 
 
 def _rare(fv: FindingVariant, max_af: float) -> bool:
@@ -693,8 +692,8 @@ def _annotate(f: Finding, ex_by_gene: dict[str, list[ExomiserRow]], gene_lists: 
         f.disease = best.disease_name
     ids = {fv.gene.gene_id for fv in f.variants if fv.gene.gene_id}
     f.gene_lists = [gl.name for gl in gene_lists if gl.contains(f.gene, ids)]
-    if not f.disease and f.gene in gene_info and gene_info[f.gene].omim:
-        f.disease = "; ".join(gene_info[f.gene].omim[:3])
+    if not f.disease:
+        f.disease = gene_disease(f.gene, gene_info)
 
 
 def _assign_tier(f: Finding, s: Settings, phenotype_given: bool) -> None:

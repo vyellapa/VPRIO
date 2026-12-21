@@ -5,6 +5,8 @@
 assembly = "GRCh38"
 bcftools = "bcftools"
 reference_fasta = "/data/reference/Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz"
+# OMIM's diseases and modes, from HPO's annotations, for the genes ClinGen has not curated.
+hpo_annotations = "/data/hpo"
 
 [exomiser]
 enabled = true

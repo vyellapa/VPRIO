@@ -6,6 +6,9 @@ assembly = "GRCh38"  # or "GRCh37"
 bcftools = "bcftools"
 # Used to left-align indels, and passed to fastVEP (without it fastVEP makes no missense calls).
 reference_fasta = "/data/ref/Homo_sapiens.GRCh38.dna.primary_assembly.fa"
+# HPO's genes_to_disease.txt and phenotype.hpoa (`vprio-data hpo`): OMIM's diseases and modes of inheritance
+# for the genes ClinGen has not curated. Without them those genes have no known disease and every mode is tried.
+hpo_annotations = "/data/hpo"
 
 [exomiser]
 # Phenotype-driven ranking. Runs only when the case has HPO terms.

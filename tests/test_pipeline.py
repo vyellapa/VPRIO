@@ -197,7 +197,7 @@ class PipelineTests(unittest.TestCase):
         jar.write_text("")
         config = self.d / "config.toml"
         config.write_text(
-            f'[general]\nassembly = "GRCh38"\n\n'
+            f'[general]\nassembly = "GRCh38"\nhpo_annotations = "{self.p["hpo_annotations"]}"\n\n'
             f'[exomiser]\nenabled = true\njava = "{fake_java}"\njar = "{jar}"\ndata_directory = "{self.d}"\ndata_version = "2602"\n\n'
             f'[fastvep]\nenabled = true\nbinary = "{fake_fastvep}"\ngff3 = "{gff3}"\nsa_dir = "{shared}"\n'
         )
@@ -217,6 +217,11 @@ class PipelineTests(unittest.TestCase):
         scn1a = next(r for r in read_annotated(self.out) if r["gene"] == "SCN1A")
         self.assertEqual((scn1a["exomiser_acmg_class"], scn1a["exomiser_spliceai"]), ("LIKELY_PATHOGENIC", "0.31"))
         self.assertEqual(scn1a["exomiser_acmg_evidence"], "PM2_Supporting")
+        # OMIM's diseases (HPO's annotations) reached the one scenario gene they name; ClinGen's still lead
+        self.assertEqual(manifest["stats"]["omim_annotated_genes"], 1)
+        self.assertEqual(manifest["inputs"]["hpo_annotations"]["version"], "2026-12-09")
+        ush2a = next(r for r in read_annotated(self.out) if r["gene"] == "USH2A")
+        self.assertTrue(ush2a["disease"].startswith("Usher syndrome type 2A (ClinGen"), ush2a["disease"])
         # fastVEP's warning about a stack with sources missing reaches the top of the report
         self.assertEqual(len(manifest["warnings"]), 1)
         self.assertIn("incomplete reference stack", manifest["warnings"][0])

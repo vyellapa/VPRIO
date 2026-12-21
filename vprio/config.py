@@ -50,6 +50,9 @@ class Config:
     assembly: str = "GRCh38"
     bcftools: str = "bcftools"
     reference_fasta: str = ""
+    # HPO's genes_to_disease.txt and phenotype.hpoa (`vprio-data hpo`): OMIM's diseases and modes for the genes
+    # ClinGen has not curated. Without them those genes have no known disease and their mode is unknown.
+    hpo_annotations: str = ""
     exomiser: ExomiserConfig = field(default_factory=ExomiserConfig)
     fastvep: FastVepConfig = field(default_factory=FastVepConfig)
     prioritisation: Settings = field(default_factory=Settings)
@@ -58,7 +61,7 @@ class Config:
         return asdict(self)
 
 
-_PATH_KEYS = {"gnomad_regions", "jar", "data_directory", "remm_path", "gff3", "transcript_cache", "sa_dir", "acmg_config", "functional_evidence", "check_stack_script", "reference_fasta", "binary", "java", "bcftools"}
+_PATH_KEYS = {"hpo_annotations", "gnomad_regions", "jar", "data_directory", "remm_path", "gff3", "transcript_cache", "sa_dir", "acmg_config", "functional_evidence", "check_stack_script", "reference_fasta", "binary", "java", "bcftools"}
 
 
 def _resolve(base: Path, key: str, value: Any) -> Any:
@@ -94,7 +97,7 @@ def load_config(path: Path | None) -> Config:
     sections = {name: data.pop(name, {}) for name in ("exomiser", "fastvep", "prioritisation")}
     if data:
         raise PipelineError(f"unknown section(s) in the config: {', '.join(sorted(data))}")
-    unknown = sorted(set(general) - {"assembly", "bcftools", "reference_fasta"})
+    unknown = sorted(set(general) - {"assembly", "bcftools", "reference_fasta", "hpo_annotations"})
     if unknown:
         raise PipelineError(f"unknown key(s) in [general] of the config: {', '.join(unknown)}")
     cfg = Config(
